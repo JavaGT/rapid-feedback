@@ -38,6 +38,32 @@ const MAKE_DIALOG = () => {
 	}, { capture: true });
 };
 
+// A plain (non-top-layer) modal like Scope's intake surface: a fixed backdrop
+// div wrapping a fixed panel div — no <dialog>, no popover attribute, and
+// (unless asked) no role="dialog" or modal-ish class names for a detector to
+// lean on. Its click-away rule comes in the two other common forms: a
+// target-containment check on pointerdown, and a composedPath check on
+// mousedown. top-layer-only spoofing misses both.
+const MAKE_PLAIN_MODAL = ({ role }) => {
+	const backdrop = document.createElement('div');
+	backdrop.id = 'rf-plain-backdrop';
+	backdrop.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:50';
+	const panel = document.createElement('div');
+	panel.id = 'rf-plain-panel';
+	if (role) { panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-modal', 'true'); }
+	panel.style.cssText = 'position:fixed;top:120px;left:320px;width:560px;height:300px;margin:0;padding:18px 20px;background:#fff;border:1px solid #999';
+	panel.innerHTML = '<div id="rf-intake-panel-head" style="height:52px">New artefact</div><p>Intake form</p>';
+	backdrop.appendChild(panel);
+	document.body.appendChild(backdrop);
+	window.__rfPlainCloses = 0;
+	const close = () => { if (backdrop.style.display !== 'none') { window.__rfPlainCloses++; backdrop.style.display = 'none'; } };
+	addEventListener('pointerdown', (e) => { if (!panel.contains(e.target)) close(); }, { capture: true });
+	addEventListener('mousedown', (e) => { if (!e.composedPath().includes(panel)) close(); }, { capture: true });
+};
+
+const PANEL_TA = `(() => { for (const h of document.querySelectorAll('[data-rf-chrome]')) { const t = h.shadowRoot?.querySelector('.rf-panel-footer textarea'); if (t) { const r = t.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, value: t.value }; } } return null; })()`;
+const PANEL_OPEN = `[...document.querySelectorAll('[data-rf-chrome]')].some(h => h.shadowRoot?.querySelector('.rf-panel'))`;
+
 module.exports = async function run() {
 	const { check, finish } = createReporter();
 	return withPage(async (page, chordClick) => {
@@ -191,6 +217,120 @@ module.exports = async function run() {
 		}))()`);
 		check('a real backdrop press still dismisses the layer',
 			!afterBackdrop.open && afterBackdrop.closes === 1, JSON.stringify(afterBackdrop));
+
+		// --- D: a plain-div modal (the reported Scope intake shape) ---
+		// The editor's press must read as inside the panel for BOTH handler
+		// forms — target containment and composedPath — on pointerdown and on
+		// mousedown. The panel carries no role/class hooks: only the annotated
+		// target's ancestor chain identifies the surface.
+		await page.reload();
+		await page.evaluate(() => { window.__RF_TEST_MODE__ = true; });
+		await page.evaluate(SCRIPT);
+		await page.evaluate(MAKE_PLAIN_MODAL, { role: false });
+		await page.keyboard.down('Alt');
+		chordKey = await chordModifier(page);
+		await page.keyboard.down(chordKey);
+		await chordClick('#rf-intake-panel-head');
+		await page.keyboard.up(chordKey);
+		await page.keyboard.up('Alt');
+		await waitForPopover(page);
+		const plainAfterChord = await page.evaluate(() => window.__rfPlainCloses);
+		check('chord-clicking inside a plain modal kept it open', plainAfterChord === 0, String(plainAfterChord));
+		const ta3 = await page.evaluate(`(() => {
+			const p = ${POP}; const r = p.querySelector('.rf-popover-ta').getBoundingClientRect();
+			return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+		})()`);
+		await page.mouse.click(ta3.x, ta3.y);
+		await page.keyboard.type('plain modal draft');
+		await delay(200);
+		const plainAfterEditor = await page.evaluate(`(() => ({
+			visible: document.getElementById('rf-plain-backdrop').style.display !== 'none',
+			closes: window.__rfPlainCloses,
+			editor: !!(${POP}),
+			value: ${POP}.querySelector('.rf-popover-ta').value,
+		}))()`);
+		check('a click in the editor does not dismiss a plain modal',
+			plainAfterEditor.visible && plainAfterEditor.closes === 0, JSON.stringify(plainAfterEditor));
+		check('the plain-modal editor keeps the click focus and keystrokes',
+			plainAfterEditor.editor && plainAfterEditor.value === 'plain modal draft', JSON.stringify(plainAfterEditor));
+		await page.mouse.click(60, 700);
+		await delay(200);
+		const plainAfterOutside = await page.evaluate(`(() => ({
+			visible: document.getElementById('rf-plain-backdrop').style.display !== 'none',
+			closes: window.__rfPlainCloses,
+		}))()`);
+		check('a real outside press still dismisses the plain modal',
+			!plainAfterOutside.visible && plainAfterOutside.closes === 1, JSON.stringify(plainAfterOutside));
+
+		// --- E: panel interaction while a plain role=dialog modal is open ---
+		// No annotated target lives in this modal, so the surface has to be
+		// found generically. A click in the panel's own quick-comment box is
+		// our chrome's press, not a click on the backdrop.
+		await page.reload();
+		await page.evaluate(() => { window.__RF_TEST_MODE__ = true; });
+		await page.evaluate(SCRIPT);
+		await page.evaluate(MAKE_PLAIN_MODAL, { role: true });
+		await page.evaluate(() => window.__SCOPE_FEEDBACK_API__.openPanel());
+		await waitFor(page, PANEL_OPEN, { description: 'panel open' });
+		const pta = await page.evaluate(PANEL_TA);
+		await page.mouse.click(pta.x, pta.y);
+		await page.keyboard.type('panel draft');
+		await delay(200);
+		const roleAfterPanel = await page.evaluate(`(() => ({
+			visible: document.getElementById('rf-plain-backdrop').style.display !== 'none',
+			closes: window.__rfPlainCloses,
+		}))()`);
+		const ptaAfter = await page.evaluate(PANEL_TA);
+		check('a click in the panel does not dismiss the plain modal',
+			roleAfterPanel.visible && roleAfterPanel.closes === 0, JSON.stringify(roleAfterPanel));
+		check('the panel still receives the click and keystrokes', ptaAfter?.value === 'panel draft', JSON.stringify(ptaAfter));
+		await page.mouse.click(60, 700);
+		await delay(200);
+		const roleAfterOutside = await page.evaluate(`(() => ({
+			visible: document.getElementById('rf-plain-backdrop').style.display !== 'none',
+			closes: window.__rfPlainCloses,
+		}))()`);
+		check('a real outside press still dismisses the role=dialog modal',
+			!roleAfterOutside.visible && roleAfterOutside.closes === 1, JSON.stringify(roleAfterOutside));
+
+		// --- F: panel list delegation survives the absorbed press ---
+		// Presenting our press as the modal's changes what e.target says at
+		// window/document level. Our own delegated panel handler reads
+		// e.target.closest(...); it must still find the real button, or edits
+		// and deletes silently stop working whenever a modal is open.
+		await page.reload();
+		await page.evaluate(() => { window.__RF_TEST_MODE__ = true; });
+		await page.evaluate(SCRIPT);
+		await page.keyboard.down('Alt');
+		chordKey = await chordModifier(page);
+		await page.keyboard.down(chordKey);
+		await chordClick('#c1');
+		await page.keyboard.up(chordKey);
+		await page.keyboard.up('Alt');
+		await waitForPopover(page);
+		await page.evaluate(`(() => { const p = ${POP}; p.querySelector('.rf-popover-ta').value = 'made on plain page'; p.querySelector('.rf-btn-primary').click(); })()`);
+		await waitFor(page, `!(${POP})`, { description: 'popover submitted' });
+		await page.evaluate(MAKE_PLAIN_MODAL, { role: true });
+		await page.evaluate(() => window.__SCOPE_FEEDBACK_API__.openPanel());
+		await waitFor(page, PANEL_OPEN, { description: 'panel open for delete' });
+		const delPt = await page.evaluate(`(() => {
+			for (const h of document.querySelectorAll('[data-rf-chrome]')) {
+				const b = h.shadowRoot?.querySelector('.rf-btn-del');
+				if (b) { const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }
+			}
+			return null;
+		})()`);
+		check('the panel shows the saved annotation', !!delPt, JSON.stringify(delPt));
+		await page.mouse.click(delPt.x, delPt.y);
+		await delay(250);
+		const afterDelete = await page.evaluate(`(() => ({
+			annotations: window.__SCOPE_FEEDBACK_API__.annotations.length,
+			visible: document.getElementById('rf-plain-backdrop').style.display !== 'none',
+			closes: window.__rfPlainCloses,
+		}))()`);
+		check('delete still works while the plain modal is open', afterDelete.annotations === 0, JSON.stringify(afterDelete));
+		check('and the delete press did not dismiss the modal',
+			afterDelete.visible && afterDelete.closes === 0, JSON.stringify(afterDelete));
 
 		return finish();
 	});

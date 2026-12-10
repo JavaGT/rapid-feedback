@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.29
+// @version      5.30
+// @note         v5.30: a press in the feedback window is absorbed for plain-div modals too (Scope's intake surface closed when the editor was clicked): the press is presented as inside the host surface — top-layer dialog, plain modal, or role=dialog box — by composed path and by target, on pointer and mouse events alike; genuine clicks away still dismiss
 // @note         v5.29: a press in the feedback editor is no longer read as a backdrop press by ui-sdk-style surfaces (Command palette), which used to dismiss them; genuine clicks away still do
 // @note         v5.28: no first-run popup — loading a page shows nothing until the chord is held or the panel is opened; the panel's ? button still carries the gesture reminder
 // @note         v5.27: pinch-zoom safe outlines, markers and popover — a fixed-at-origin probe measures Safari's visual-viewport gap so BCR-derived overlay coordinates land on their targets instead of drifting
@@ -162,30 +163,92 @@
 	// attribute must not make page regions unannotatable or flip click-through.
 	const chromeHosts = new Set();
 	// Our chrome lives in its own top-layer popover on <html>, so a press in the
-	// feedback editor composes to window where a page dialog's outside-press
+	// feedback editor composes to window where a page modal's outside-press
 	// handler reads it as a click-away and dismisses the modal. The input window
 	// owns every interaction over its own surface: present our events as coming
-	// from inside the page's open top-layer dialog, which is how those handlers
-	// decide "outside". Unlike stopping propagation, this leaves focus, typing
-	// and our own in-shadow handlers completely intact.
-	const HIJACK_TYPES = ['pointerdown', 'pointerup', 'click'];
+	// from inside the host surface, which is how those handlers decide "outside".
+	// Unlike stopping propagation, this leaves focus, typing and our own
+	// in-shadow handlers intact — the one exception is e.target, which outside
+	// our shadow reads as the chrome host, so containment checks
+	// (`panel.contains(e.target)`) need it presented as the inside element too.
+	// Our own handlers that read e.target therefore recover the real node from
+	// composedPath() (eventFromRfChrome / rfComposedTarget below), where the
+	// original path still follows the presented prefix.
+	const HIJACK_TYPES = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click'];
 	function pageTopLayer() {
 		const layers = [...document.querySelectorAll('dialog[open], [popover]:popover-open')]
 			.filter(el => !isOwnChrome(el));
 		return layers[layers.length - 1] || null;
 	}
-	// A page's outside-press rule comes in two forms, and the fake path has to
-	// satisfy both at once:
-	//   1. "the composed path never crosses the layer" — needs the layer present;
-	//   2. "the press landed on the layer itself, outside its box" — ui-sdk's
-	//      `pressedBackdrop` (target === el && point outside el's rect).
-	// Prepending the layer alone satisfies (1) and *fires* (2): our editor always
-	// sits outside a dialog's rect, so the press reads as a backdrop click and
-	// dismisses the very surface we meant to stay in. Presenting a child of the
-	// layer first keeps (1) true while leaving path[0] something other than the
-	// layer, so a backdrop rule cannot mistake our press for one.
+	// A page's outside-press rule comes in several forms, and the presented
+	// press has to satisfy all of them at once:
+	//   1. "the composed path never crosses the surface" — needs the surface
+	//      (and its ancestors) present in the path;
+	//   2. "the press landed on the surface itself, outside its box" — ui-sdk's
+	//      `pressedBackdrop` (target === el && point outside el's rect). Our
+	//      editor always sits outside a dialog's rect, so presenting the
+	//      surface itself as path[0]/target would fire this; present a child
+	//      of the surface instead;
+	//   3. "the press target is not contained in the surface" — needs
+	//      e.target presented as an element inside the surface.
+	// Presenting an element inside the surface first, with its full ancestor
+	// chain, satisfies (1) and (3) while keeping (2) from mistaking our press
+	// for a backdrop click. A real press on the backdrop still resolves to
+	// the backdrop itself, so genuine click-aways keep working.
 	function pressProxyFor(layer) {
-		return layer?.firstElementChild || layer;
+		return [...(layer?.children || [])].find(c => !/^(SCRIPT|STYLE|TEMPLATE)$/.test(c.tagName)) || layer;
+	}
+	function ancestorChain(el) {
+		const chain = [];
+		for (let n = el; n && n.nodeType === 1; n = n.parentElement) chain.push(n);
+		return chain;
+	}
+	// Is this element a dismissible surface a press could click away from — a
+	// top-layer dialog/popover, a role=dialog box, an overlay shell, or a
+	// large fixed/absolute panel (named modal-ish or not)?
+	function isPressSurface(el) {
+		if (!el || el.nodeType !== 1) return false;
+		try {
+			if (el.matches('dialog[open], [popover]:popover-open')) return true;
+			if (el.getAttribute?.('role') === 'dialog' || el.getAttribute?.('aria-modal') === 'true') return true;
+			if (isOverlayShell(el)) return true;
+			const cs = getComputedStyle(el);
+			if (cs.position !== 'fixed' && cs.position !== 'absolute') return false;
+			if (OVERLAY_NAME_RE.test(classNameOf(el)) || OVERLAY_NAME_RE.test(el.id || '')) return true;
+			const r = el.getBoundingClientRect();
+			const view = el.ownerDocument?.defaultView || window;
+			return r.width >= view.innerWidth * 0.4 && r.height >= view.innerHeight * 0.4;
+		} catch { return false; }
+	}
+	function pressTargets() {
+		const targets = [];
+		if (Array.isArray(styleTargets)) targets.push(...styleTargets);
+		try { const t = anchor?.getTarget?.(); if (t) targets.push(t); } catch {}
+		return targets.filter(el => el?.nodeType === 1 && el.isConnected && !isRfChrome(el));
+	}
+	// The surface a press in our chrome should present as inside, as a path
+	// prefix (deepest first). Priority: a surface the annotated target lives
+	// in (a plain-div modal is found by its ancestors, whatever its class
+	// names); then any open top layer; then a visible dialog/modal-ish
+	// surface found generically (the FAB/panel case, where nothing is
+	// annotated inside the modal). No surface, no presentation: on a plain
+	// page our presses stay exactly as they were.
+	function pressSurfacePrefix() {
+		for (const t of pressTargets()) {
+			const chain = ancestorChain(t);
+			if (chain.some(isPressSurface)) return isPressSurface(t) ? ancestorChain(pressProxyFor(t)) : chain;
+		}
+		const layer = pageTopLayer();
+		if (layer) return ancestorChain(pressProxyFor(layer));
+		let candidates = [];
+		try {
+			candidates = [...document.querySelectorAll('dialog[open], [popover]:popover-open, [role="dialog"], [aria-modal="true"], [class*="modal" i], [class*="dialog" i], [class*="backdrop" i], [class*="overlay" i], [id*="modal" i], [id*="dialog" i]')];
+		} catch { return null; }
+		candidates = candidates.filter(el => !isRfChrome(el) && el.isConnected
+			&& el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0
+			&& isPressSurface(el));
+		const surface = candidates[candidates.length - 1];
+		return surface ? ancestorChain(pressProxyFor(surface)) : null;
 	}
 	for (const type of HIJACK_TYPES) {
 		addEventListener(type, (e) => {
@@ -193,17 +256,23 @@
 			let path;
 			try { path = e.composedPath(); } catch { return; }
 			if (!path.some(n => n && n.nodeType === 1 && isOwnChrome(n))) return;
-			const layer = pageTopLayer();
-			if (!layer || path.includes(layer)) return;
-			const proxy = pressProxyFor(layer);
-			const prefix = proxy === layer ? [layer] : [proxy, layer];
-			const original = e.composedPath.bind(e);
+			const presented = pressSurfacePrefix();
+			if (!presented?.length) return;
+			const presentedSet = new Set(presented);
+			const fakePath = [...presented, ...path.filter(n => !presentedSet.has(n))];
 			try {
 				Object.defineProperty(e, 'composedPath', {
 					configurable: true,
-					value: () => [...prefix, ...original()],
+					value: () => [...fakePath],
 				});
 			} catch { /* a locked-down event can't be annotated; leave it alone */ }
+			// Containment-style rules read e.target, which past our shadow is the
+			// chrome host — outside every surface. Present the inside element
+			// instead; an engine that refuses the shadowed property keeps the
+			// path-only presentation above.
+			try {
+				Object.defineProperty(e, 'target', { configurable: true, writable: true, value: presented[0] });
+			} catch { /* keep the real target */ }
 		}, { capture: true });
 	}
 	// One declared ladder instead of magic numbers repeated at six call sites:
@@ -3195,10 +3264,12 @@ ${COMMON_CSS}
 			cel.focus();
 		}
 
-		// Edit/delete delegation
+		// Edit/delete delegation. e.target may be presented as a host modal's
+		// element while a modal is open; recover the real button from the path.
 		list.addEventListener('click', (e) => {
-			const editBtn = e.target.closest('.rf-btn-icon.rf-btn-del') ? null : e.target.closest('.rf-btn-icon:not(.rf-btn-revert)');
-			const delBtn = e.target.closest('.rf-btn-del');
+			const origin = rfComposedTarget(e);
+			const editBtn = origin.closest?.('.rf-btn-icon.rf-btn-del') ? null : origin.closest?.('.rf-btn-icon:not(.rf-btn-revert)');
+			const delBtn = origin.closest?.('.rf-btn-del');
 			const btn = editBtn || delBtn;
 			if (!btn || !list.contains(btn)) return;
 			const idx = parseInt(btn.getAttribute('data-idx'), 10);
@@ -3682,6 +3753,27 @@ ${COMMON_CSS}
 		return false;
 	}
 
+	// A press in our chrome may be presented to the page as coming from inside
+	// a host modal (see the press presentation at the top): e.target then
+	// names that modal's element, not our control. Our own handlers recover
+	// the truth from composedPath(), where the real path still follows the
+	// presented prefix — the first chrome node on it is the real inner node.
+	function eventFromRfChrome(e) {
+		try {
+			const path = typeof e.composedPath === 'function' ? e.composedPath() : null;
+			if (Array.isArray(path) && path.some(n => n && n.nodeType === 1 && isRfChrome(n))) return true;
+		} catch {}
+		return !!e.target && isRfChrome(e.target);
+	}
+	function rfComposedTarget(e) {
+		try {
+			const path = typeof e.composedPath === 'function' ? e.composedPath() : null;
+			const own = Array.isArray(path) ? path.find(n => n && n.nodeType === 1 && isRfChrome(n)) : null;
+			if (own) return own;
+		} catch {}
+		return e.target;
+	}
+
 	// Heuristic for modal/drawer scrims: a fixed or absolutely positioned shell
 	// that covers nearly the whole viewport and either carries an overlay-ish name
 	// or paints opaque with no text. Class-name lists can't cover every framework;
@@ -3907,7 +3999,7 @@ ${COMMON_CSS}
 	const CAPTURE = { capture: true, passive: false };
 
 	function shouldCaptureChord(e) {
-		if (isRfChrome(e.target)) return false;
+		if (eventFromRfChrome(e)) return false;
 		if (e.button != null && e.button !== 0) return false;
 		// An armed but unresolved gesture owns the release even after its wall
 		// clock expires; only a resolved gesture stops capturing.
@@ -3921,7 +4013,7 @@ ${COMMON_CSS}
 		// Only meaningful when a pointer released over our chrome. On the keyup path
 		// e.target is whatever holds focus, which is the popover's own textarea
 		// whenever a popover is open — and that must not cancel the gesture.
-		if (e.type !== 'keyup' && e.target && isRfChrome(e.target)) { clearChordGesture(); return; }
+		if (e.type !== 'keyup' && eventFromRfChrome(e)) { clearChordGesture(); return; }
 		killEvent(e);
 		const accumulated = chordGesture ? [...chordGesture.accumulated] : [];
 		const alreadyOpened = !!(chordGesture && chordGesture.opened);
@@ -3951,14 +4043,14 @@ ${COMMON_CSS}
 	for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'auxclick']) {
 		addFeedbackListener(type, (e) => {
 			if (!pickMode) return;
-			if (isRfChrome(e.target)) return;
+			if (eventFromRfChrome(e)) return;
 			killEvent(e);
 		}, CAPTURE);
 	}
 
 	addFeedbackListener('click', (e) => {
 		if (!pickMode) return;
-		if (isRfChrome(e.target)) return;
+		if (eventFromRfChrome(e)) return;
 		killEvent(e);
 		if (e.button != null && e.button !== 0) return;
 		const target = destTargetFrom(e);
@@ -4008,7 +4100,7 @@ ${COMMON_CSS}
 	addFeedbackListener('mousemove', queueHover, true);
 
 	addFeedbackListener('pointerdown', (e) => {
-		if (!IS_CHORD(e) || isRfChrome(e.target)) return;
+		if (!IS_CHORD(e) || eventFromRfChrome(e)) return;
 		if (e.button != null && e.button !== 0) return;
 		armChordGesture(e);
 		killEvent(e);
@@ -4197,9 +4289,12 @@ ${COMMON_CSS}
 			}
 		}, 550);
 	}, { passive: true });
-	// Capture before the page sees the synthetic click.
+	// Capture before the page sees the synthetic click. A click in our own
+	// chrome is never that synthetic page click — and its presented path may
+	// cross the touched node — so it must not be suppressed.
 	addEventListener('click', (e) => {
 		if (!suppressClick) return;
+		if (eventFromRfChrome(e)) { suppressClick = null; return; }
 		const live = performance.now() < suppressClick.until;
 		const path = e.composedPath ? e.composedPath() : [e.target];
 		const point = topClientPoint(e);
