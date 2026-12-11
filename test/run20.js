@@ -81,9 +81,9 @@ module.exports = async function run20() {
 		// Zoom affordances at tree edges.
 		const zoom = await page.evaluate(`(() => { const p = ${POP};
 			const by = (n) => [...p.querySelectorAll('.rf-zoom-row button')].find(b => b.getAttribute('aria-label') === n);
-			return { parent: by('Parent').getAttribute('aria-disabled'), child: by('First child').getAttribute('aria-disabled'), prev: by('Previous sibling').getAttribute('aria-disabled') }; })()`);
-		check('zoom buttons at tree edges report aria-disabled (childless card: child+prev off, parent on)',
-			zoom.child === 'true' && zoom.prev === 'true' && zoom.parent === 'false', JSON.stringify(zoom));
+			return { parent: by('Parent').getAttribute('aria-disabled'), child: by('First child').getAttribute('aria-disabled'), prev: by('Previous sibling').getAttribute('aria-disabled'), childTab: by('First child').tabIndex }; })()`);
+		check('zoom buttons at tree edges report aria-disabled and leave the tab order (childless card: child+prev off, parent on)',
+			zoom.child === 'true' && zoom.prev === 'true' && zoom.parent === 'false' && zoom.childTab === -1, JSON.stringify(zoom));
 
 		// Category chip pressed state.
 		const chip = await page.evaluate(`(() => { const p = ${POP};

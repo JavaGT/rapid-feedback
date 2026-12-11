@@ -2418,9 +2418,11 @@ ${COMMON_CSS}
 
 		// Dim zoom directions that have nowhere to go (no parent/child/sibling),
 		// so a dead click reads as unavailable instead of broken. aria-disabled
-		// rather than disabled: disabling the focused button would drop focus.
+		// plus tabIndex -1: real disabled would drop focus from the button the
+		// user just pressed to zoom here, and a Tab stop that does nothing is
+		// its own small trap.
 		function syncZoomButtons() {
-			const setOff = (btn, off) => { btn.classList.toggle('rf-zoom-off', off); btn.setAttribute('aria-disabled', String(off)); };
+			const setOff = (btn, off) => { btn.classList.toggle('rf-zoom-off', off); btn.setAttribute('aria-disabled', String(off)); btn.tabIndex = off ? -1 : 0; };
 			const doc = zoomTarget.ownerDocument || document;
 			const p = zoomTarget.parentElement;
 			setOff(upBtn, !p || p === doc.body || p === doc.documentElement);
