@@ -1750,6 +1750,10 @@
 		// comments are none of the host page's business. Everything that needs the
 		// root later holds its own reference.
 		const root = host.attachShadow({ mode: 'closed' });
+		// Direction inherits from the host page's <html dir>: our own `all:initial`
+		// would otherwise pin every surface LTR on RTL pages (flex rows then
+		// mirror for free; physical placement/docking stays deliberate).
+		try { host.dir = document.documentElement.dir || ''; } catch {}
 		// Hosted on <html>, not <body>: SPA frameworks routinely wipe body children
 		// during hydration, and our chrome should survive that.
 		hardenHost(host);
@@ -1862,6 +1866,7 @@
 :focus-visible{outline:2px solid #1f7a4a;outline-offset:2px}
 @media (forced-colors: active){:focus-visible{outline-color:Highlight}.rf-btn-armed{border-color:Highlight}}
 @media (pointer: coarse){textarea.rf-popover-ta,.rf-styles-grid input,input{font-size:16px}}
+@media (forced-colors: active){:focus-visible{outline-color:Highlight}.rf-btn-armed{border-color:Highlight}.rf-cat-btn.active{border-color:Highlight;color:Highlight}.rf-tab-btn.active{color:Highlight}}
 `;
 	function popoverStyles() {
 		return `
