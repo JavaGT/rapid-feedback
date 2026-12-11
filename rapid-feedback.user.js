@@ -3802,9 +3802,13 @@ ${COMMON_CSS}
 			// to <body> with no tabbable way back in.
 			if (returnTarget === fabEl?.btn && !fabEl.btn.classList.contains('rf-fab-on')) revealFab();
 			try { returnTarget.focus({ preventScroll: true }); } catch {}
-		} else if (fabEl?.btn.classList.contains('rf-fab-on')) {
+		} else if (fabEl) {
 			// Opened with no focusable predecessor (e.g. chord double-tap): land
-			// on the revealed FAB instead of dropping focus to <body>.
+			// on the FAB instead of dropping focus to <body>. Reveal first \u2014 at
+			// narrow widths the FAB was concealed while the panel was open, and
+			// a concealed button silently refuses focus. The panel is already
+			// display:none, so the presentation sync will not re-conceal it.
+			revealFab();
 			try { fabEl.btn.focus({ preventScroll: true }); } catch {}
 		}
 		panelReturnFocus = null;
