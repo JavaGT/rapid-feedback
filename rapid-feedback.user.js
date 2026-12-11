@@ -1074,7 +1074,7 @@
 	}
 
 	function routeFromUrl(url) {
-		try { const u = new URL(url); return u.pathname + u.search; } catch { return url || ''; }
+		try { const u = sanitizeUrlObject(new URL(url, location.href)); return u.pathname + u.search; } catch { return scrubRawUrl(String(url || '')); }
 	}
 
 	function getViewport() {
@@ -1159,7 +1159,7 @@
 		// Prefer the values captured at selection time; the selector-string regexes
 		// are only a fallback for records saved before these fields existed.
 		const href = a.href || (sel.match(/\[href="([^"]+)"\]/)?.[1]);
-		if (href) hints.push({ key: 'Href', value: String(href).split('?')[0] });
+		if (href) hints.push({ key: 'Href', value: scrubRawUrl(String(href)).split('?')[0] });
 		const placeholder = a.placeholder || (sel.match(/\[placeholder="([^"]+)"\]/)?.[1]);
 		if (placeholder) hints.push({ key: 'Placeholder', value: '"' + placeholder + '"' });
 		const name = a.name || (sel.match(/\[name="([^"]+)"\]/)?.[1]);
@@ -1191,30 +1191,64 @@
 		return !!(h && (h[0] === '/' || h[0] === '!' || h.includes('/')));
 	}
 
-	// Keep useful repro context (?tab=, ?view=) but strip credential-like query
-	// params, which otherwise get pasted into tickets from SSO/reset callbacks.
-	const TOKEN_PARAM_RE = /(token|auth|key|secret|code|session|sig|password|passwd|access)/i;
+	// Keep useful repro context (?tab=, ?view=) but strip credential-like params,
+	// which otherwise get pasted into tickets from SSO/reset callbacks. Applied
+	// at capture AND at export: stored rows are never rewritten on load, so a
+	// row saved before a rule existed must still not leak when exported.
+	const TOKEN_PARAM_RE = /(token|auth|key|secret|code|session|sig|password|passwd|pwd|pass|access|jwt|otp|ticket|credential|bearer)/i;
+	function stripTokenParams(search) {
+		if (!search) return '';
+		const params = new URLSearchParams(search);
+		for (const name of [...params.keys()]) if (TOKEN_PARAM_RE.test(name)) params.delete(name);
+		const s = params.toString();
+		return s ? '?' + s : '';
+	}
+	// One URL-privacy authority for capture and every export surface: drop
+	// userinfo, filter credential-like search params, and handle the fragment
+	// (route-like fragments keep their shape with token params filtered;
+	// other fragments are dropped).
+	function sanitizeUrlObject(u) {
+		u.username = '';
+		u.password = '';
+		if (u.search) u.search = stripTokenParams(u.search);
+		if (u.hash) {
+			if (looksLikeRouteHash(u.hash)) {
+				const q = u.hash.indexOf('?');
+				if (q >= 0) u.hash = u.hash.slice(0, q) + stripTokenParams(u.hash.slice(q));
+			} else u.hash = '';
+		}
+		return u;
+	}
+	// Malformed-URL fallback: the raw string still gets the same treatment
+	// (userinfo removed, token values redacted, non-route fragment dropped)
+	// instead of leaking verbatim.
+	function scrubRawUrl(value) {
+		let out = String(value || '').replace(/\/\/[^\/@\s]*@/, '//');
+		out = out.replace(new RegExp('([?&](?:' + TOKEN_PARAM_RE.source + ')=)[^&#\\s]*', 'gi'), '$1[redacted]');
+		const hi = out.indexOf('#');
+		if (hi >= 0 && !looksLikeRouteHash(out.slice(hi))) out = out.slice(0, hi);
+		return out;
+	}
 	function safeUrl(value) {
-		try {
-			const u = new URL(value, location.href);
-			if (u.search) {
-				const params = new URLSearchParams(u.search);
-				for (const name of [...params.keys()]) if (TOKEN_PARAM_RE.test(name)) params.delete(name);
-				u.search = params.toString();
-			}
-			return u.href;
-		} catch { return String(value || ''); }
+		try { return sanitizeUrlObject(new URL(value, location.href)).href; }
+		catch { return scrubRawUrl(String(value || '')); }
 	}
 
 	// One-line, single-line sanitizer for every page-derived string that is
 	// interpolated into the human-readable export.
 	function mdInline(value) {
-		return String(value == null ? '' : value).replace(/\s+/g, ' ').replace(/"/g, '\\"').trim();
+		return stripBidi(String(value == null ? '' : value)).replace(/\s+/g, ' ').replace(/"/g, '\\"').trim();
 	}
 	// Continuation lines become blockquoted so a newline in page-controlled text
 	// cannot forge a new heading or `Where:` line in the pasted ticket.
 	function mdBlock(value) {
-		return String(value == null ? '' : value).split(/\r?\n/).map((line, i) => i ? '> ' + line : line).join('\n');
+		return stripBidi(String(value == null ? '' : value)).split(/\r?\n/).map((line, i) => {
+			if (i) return '> ' + line;
+			// The first line is unquoted, so neutralize a leading markdown
+			// construct (#, >, -, +, backtick, ordered-list marker): page text
+			// must not be able to forge headings or lists in the pasted ticket.
+			return line.replace(/^(\s*)([#>+\-`]|\d+\.)/, '$1\\$2');
+		}).join('\n');
 	}
 
 	// Stable ids let two tabs reconcile their copies instead of overwriting a
@@ -1245,14 +1279,14 @@
 			selector: data.selector || '(general)',
 			framePath: Array.isArray(data.framePath) ? data.framePath : null,
 			tag: data.tag || 'general',
-			text: data.text || '',
+			text: stripBidi(data.text || ''),
 			styles: data.styles || null,
 			rect: data.rect || null,
 			url: data.url || safeUrl(location.href),
 			pageTitle: data.pageTitle || null,
 			inShadowRoot: !!data.inShadowRoot,
 			shadowHost: data.shadowHost || null,
-			comment: data.comment || '',
+			comment: stripBidi(data.comment || ''),
 			category: data.category || 'general',
 			adjustedStyles: data.adjustedStyles || null,
 			styleRestore: data.styleRestore || null,
@@ -1277,7 +1311,7 @@
 		const pageUrl = items[0].url || location.href;
 		const vp = getViewport();
 		lines.push('# Feedback \u2014 ' + mdInline(document.title));
-		lines.push('Page: ' + mdInline(pageUrl));
+		lines.push('Page: ' + mdInline(safeUrl(pageUrl)));
 		lines.push('Env: ' + vp.w + '\u00d7' + vp.h + ' \u00b7 ' + getBrowserInfo().label);
 		lines.push('Legend: \u2192 = destination, Group: = other selected elements, \u26a0 = selector matches multiple elements');
 		lines.push('');
@@ -1287,8 +1321,8 @@
 			const cat = (a.category || 'general').toUpperCase();
 			// One header per page: a batch collected across routes must not attribute
 			// every later item to the first page's URL.
-			if (i > 0 && a.url && a.url !== items[i - 1].url) lines.push('Page: ' + mdInline(a.url));
-			lines.push('## ' + (i + 1) + '. [' + cat + '] ' + mdInline(v.label));
+			if (i > 0 && a.url && a.url !== items[i - 1].url) lines.push('Page: ' + mdInline(safeUrl(a.url)));
+			lines.push('## ' + (i + 1) + '. [' + mdInline(cat) + '] ' + mdInline(v.label));
 			if (a.text) lines.push(mdBlock('> ' + a.text));
 			if (a.comment) lines.push(mdBlock(a.comment));
 			if (v.sourceRef) {
@@ -1310,21 +1344,21 @@
 			}
 			if (v.looks) lines.push('Looks: ' + mdInline(formatLooks(v.looks)));
 			if (v.ambiguous) lines.push('⚠ Selector matches multiple elements right now — it may drift');
-			if (v.where) lines.push('Where: ' + (a.inShadowRoot ? '(inside shadow root of <' + (a.shadowHost || 'host') + '>) ' : '') + v.where);
+			if (v.where) lines.push('Where: ' + (a.inShadowRoot ? '(inside shadow root of <' + mdInline(a.shadowHost || 'host') + '>) ' : '') + mdInline(v.where));
 			if (v.frame) lines.push('Frame: ' + v.frame);
 			if (a.rect) lines.push('Rect: ' + a.rect.width + '\u00d7' + a.rect.height);
 			if (v.destination) {
 				const d = a.destination;
 				const dv = v.destination;
-				lines.push('\u2192 Destination: ' + (dv.where || d.selector));
-				if (dv.frame) lines.push('  Frame: ' + dv.frame);
-				if (d.text) lines.push('  Text: \u201c' + d.text + '\u201d');
-				if (d.a11y?.name) lines.push('  A11y: name="' + d.a11y.name + '"');
+				lines.push('\u2192 Destination: ' + mdInline(dv.where || d.selector));
+				if (dv.frame) lines.push('  Frame: ' + mdInline(dv.frame));
+				if (d.text) lines.push('  Text: \u201c' + mdInline(d.text) + '\u201d');
+				if (d.a11y?.name) lines.push('  A11y: name="' + mdInline(d.a11y.name) + '"');
 				if (dv.sourceRef) {
-					lines.push('  Source: ' + dv.sourceRef);
-					if (dv.component) lines.push('  Component: ' + dv.component);
+					lines.push('  Source: ' + mdInline(dv.sourceRef));
+					if (dv.component) lines.push('  Component: ' + mdInline(dv.component));
 				}
-				if (dv.looks) lines.push('  Looks: ' + formatLooks(dv.looks));
+				if (dv.looks) lines.push('  Looks: ' + mdInline(formatLooks(dv.looks)));
 			}
 			// Every selected element is actionable, so each one gets its own line with
 			// the selector a developer would need — not just a label.
@@ -1332,26 +1366,26 @@
 				lines.push('Group: ' + (v.members.length + 1) + ' elements (this + ' + v.members.length + ')');
 				v.members.forEach((mv, mi) => {
 					const t = a.targets[mi];
-					lines.push('  • ' + mv.label);
+					lines.push('  • ' + mdInline(mv.label));
 					// The label already carries short text; only spell it out when it
 					// was too long to fit and got dropped.
 					const txt = (t.text || '').trim().replace(/\s+/g, ' ');
 					if (txt && !mv.label.includes('"' + txt + '"')) {
-						lines.push('    Text: “' + (txt.length > 80 ? txt.slice(0, 80) + '…' : txt) + '”');
+						lines.push('    Text: “' + mdInline(txt.length > 80 ? txt.slice(0, 80) + '…' : txt) + '”');
 					}
-					if (mv.where) lines.push('    Where: ' + mv.where);
-					if (mv.frame) lines.push('    Frame: ' + mv.frame);
+					if (mv.where) lines.push('    Where: ' + mdInline(mv.where));
+					if (mv.frame) lines.push('    Frame: ' + mdInline(mv.frame));
 					if (mv.sourceRef) {
-						lines.push('    Source: ' + mv.sourceRef);
-						if (mv.component) lines.push('    Component: ' + mv.component);
+						lines.push('    Source: ' + mdInline(mv.sourceRef));
+						if (mv.component) lines.push('    Component: ' + mdInline(mv.component));
 						if (mv.editorUrl) lines.push('    Open: ' + mv.editorUrl);
 					}
-					if (mv.looks) lines.push('    Looks: ' + formatLooks(mv.looks));
+					if (mv.looks) lines.push('    Looks: ' + mdInline(formatLooks(mv.looks)));
 				});
 			}
 			if (a.adjustedStyles && Object.keys(a.adjustedStyles).length) {
 				lines.push(a.targets?.length ? 'Tweak (all ' + (a.targets.length + 1) + ' elements):' : 'Tweak:');
-				for (const k in a.adjustedStyles) lines.push('  ' + k + ': ' + a.adjustedStyles[k] + ';');
+				for (const k in a.adjustedStyles) lines.push('  ' + mdInline(k) + ': ' + mdInline(a.adjustedStyles[k]) + ';');
 			}
 			if (i < items.length - 1) lines.push('');
 		}
@@ -1362,7 +1396,9 @@
 		return {
 			id: a.id || null,
 			ts: a.ts || null,
-			url: a.url || null,
+			// Export-time sanitisation: stored rows keep their originals, but
+			// nothing exported carries credentials (see safeUrl).
+			url: a.url ? safeUrl(a.url) : null,
 			pageTitle: a.pageTitle || null,
 			route: routeFromUrl(a.url || pageUrl),
 			category: a.category || 'general',
@@ -1415,7 +1451,7 @@
 		return {
 			session: {
 				pageTitle: document.title,
-				url: pageUrl,
+				url: safeUrl(pageUrl),
 				route: routeFromUrl(pageUrl),
 				viewport: vp,
 				browser: bi.browser,
@@ -1462,10 +1498,59 @@
 		return parsed && typeof parsed === 'object' ? parsed.annotations : null;
 	}
 
+	// Bidi embedding/override controls never survive into a record: they make
+	// exported text visually spoofable (Trojan-Source shaped) while remaining
+	// invisible in most renderers. Ordinary RTL marks (LRM/RLM) are kept.
+	const BIDI_CONTROL_RE = /[\u202A-\u202E\u2066-\u2069]/g;
+	function stripBidi(value) {
+		return typeof value === 'string' ? value.replace(BIDI_CONTROL_RE, '') : value;
+	}
+	function isPlainObject(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+	function storedString(v) { return v == null ? undefined : stripBidi(typeof v === 'string' ? v : String(v)); }
+	function sanitizeRefObject(t) {
+		if (!isPlainObject(t) || typeof t.selector !== 'string') return null;
+		return { ...t, selector: stripBidi(t.selector), framePath: sanitizeFramePath(t.framePath), tag: storedString(t.tag), text: storedString(t.text), href: storedString(t.href), placeholder: storedString(t.placeholder), name: storedString(t.name), domId: storedString(t.domId), a11y: isPlainObject(t.a11y) ? t.a11y : null, source: isPlainObject(t.source) ? t.source : null, looks: isPlainObject(t.looks) ? t.looks : null, rect: isPlainObject(t.rect) ? t.rect : null };
+	}
+	function sanitizeFramePath(v) {
+		if (!Array.isArray(v)) return null;
+		return v.filter(f => isPlainObject(f) && typeof f.selector === 'string').map(f => ({ selector: stripBidi(f.selector) }));
+	}
+	// Validate one stored row's SHAPES before makeAnnotation copies them:
+	// wrong-typed containers (targets as a string, adjustedStyles as a list)
+	// otherwise crash panel render and both exporters with no error shown.
+	// Scalars coerce (display-faithful), containers that can't be trusted are
+	// dropped to null (makeAnnotation defaults), and non-object rows are
+	// skipped entirely. Returns null for a row to skip.
+	function sanitizeStoredRow(row) {
+		if (!isPlainObject(row)) return null;
+		const out = { ...row };
+		for (const f of ['selector', 'tag', 'text', 'url', 'pageTitle', 'shadowHost', 'comment', 'category', 'href', 'placeholder', 'name', 'domId']) {
+			if (f in out) out[f] = storedString(out[f]);
+		}
+		out.framePath = sanitizeFramePath(row.framePath);
+		out.targets = Array.isArray(row.targets) ? row.targets.map(sanitizeRefObject).filter(Boolean) : null;
+		out.destination = isPlainObject(row.destination) ? sanitizeRefObject(row.destination) : null;
+		out.adjustedStyles = isPlainObject(row.adjustedStyles)
+			? Object.fromEntries(Object.entries(row.adjustedStyles).filter(([, v]) => v != null).map(([k, v]) => [k, typeof v === 'string' ? stripBidi(v) : String(v)]))
+			: null;
+		out.styleRestore = isPlainObject(row.styleRestore) && Array.isArray(row.styleRestore.targets)
+			? { ...row.styleRestore, targets: row.styleRestore.targets.filter(t => isPlainObject(t) && typeof t.selector === 'string') }
+			: null;
+		for (const f of ['styles', 'rect', 'source', 'a11y', 'looks']) if (f in out) out[f] = isPlainObject(out[f]) ? out[f] : null;
+		return out;
+	}
 	// One corrupt row shouldn't take the whole history down with it: keep the
 	// well-formed objects and let makeAnnotation fill in any missing fields.
+	// Returns the number of skipped rows so callers can preserve the raw blob.
 	function hydrateAnnotations(rows) {
-		if (Array.isArray(rows)) annotations = rows.filter(a => a && typeof a === 'object').map(a => makeAnnotation(a, true));
+		if (!Array.isArray(rows)) return 0;
+		let skipped = 0;
+		annotations = rows.map(row => {
+			const clean = sanitizeStoredRow(row);
+			if (!clean) { skipped++; return null; }
+			return makeAnnotation(clean, true);
+		}).filter(Boolean);
+		return skipped;
 	}
 
 	const DELETED_MAX = 200;
@@ -1521,7 +1606,9 @@
 			return;
 		}
 		deletedIds = new Set(stored.deleted);
-		hydrateAnnotations(stored.rows);
+		// Rows we could not trust are excluded from the session, but the raw
+		// blob is preserved before any later save overwrites it.
+		if (hydrateAnnotations(stored.rows) > 0) recoverCorrupt(rawStored);
 	}
 
 	// Union this tab's copy with whatever is stored. Newest `ts` wins per id and
@@ -1534,10 +1621,18 @@
 		}
 		const byId = new Map();
 		for (const a of annotations) byId.set(a.id, a);
+		let skippedRows = 0;
 		for (const row of stored.rows) {
-			const a = makeAnnotation(row, true);
+			const clean = sanitizeStoredRow(row);
+			if (!clean) { skippedRows++; continue; }
+			const a = makeAnnotation(clean, true);
 			const current = byId.get(a.id);
 			if (!current || (a.ts || 0) > (current.ts || 0)) byId.set(a.id, a);
+		}
+		if (skippedRows > 0) {
+			let rawForBackup = raw;
+			if (rawForBackup === undefined) { try { rawForBackup = localStorage.getItem(STORAGE_KEY); } catch { rawForBackup = null; } }
+			recoverCorrupt(rawForBackup);
 		}
 		const dead = new Set([...deletedIds, ...stored.deleted]);
 		annotations = [...byId.values()].filter(a => !dead.has(a.id));
@@ -3047,9 +3142,12 @@ ${COMMON_CSS}
 		cutBtn.textContent = 'Cut';
 		cutBtn.addEventListener('click', async () => {
 			const ann = makeAnnotation(buildAnnotationData(ta.value.trim() || '(no comment)'));
+			const hostAtCut = popoverEl;
 			const ok = await copyText(toMarkdown([ann]));
-			if (ok) hidePopover();
-			else showToast('Copy failed — draft kept');
+			// Identity guard: if this popover was replaced during the await, a
+			// late success must not hide the newer draft.
+			if (ok && popoverEl === hostAtCut) hidePopover();
+			else if (!ok) showToast('Copy failed — draft kept');
 		});
 		const submitBtn = document.createElement('button');
 		submitBtn.className = 'rf-btn rf-btn-primary';
@@ -3143,7 +3241,7 @@ ${COMMON_CSS}
 			selector: describeElement(el),
 			framePath: framePathFor(el),
 			tag: el.tagName.toLowerCase(),
-			text: getTextSnippet(el),
+			text: stripBidi(getTextSnippet(el)),
 			a11y: getA11y(el),
 			rect: getBoundingRect(el),
 			source: getSourceLoc(el),
@@ -3479,12 +3577,20 @@ ${COMMON_CSS}
 			// what was actually exported: a record merged in during the async
 			// clipboard write must never be destroyed without being copied.
 			const cut = annotations.slice();
-			const cutIds = new Set(cut.map(a => a.id));
+			const cutSnapshot = new Map(cut.map(a => [a.id, a.ts]));
 			const ok = await copyText(toMarkdown(cut));
 			if (!ok) { showToast('Copy failed — nothing cut'); return; }
 			persist(() => {
-				markDeleted(cut);
-				annotations = annotations.filter(a => !cutIds.has(a.id));
+				// Version guard: a record edited while the copy was in flight has a
+				// newer ts than the exported snapshot — it was not what got copied,
+				// so it survives instead of being deleted unexported.
+				const removed = cut.filter(a => {
+					const cur = annotations.find(x => x.id === a.id);
+					return cur && cur.ts === cutSnapshot.get(a.id);
+				});
+				const removedIds = new Set(removed.map(a => a.id));
+				markDeleted(removed);
+				annotations = annotations.filter(a => !removedIds.has(a.id));
 			}, 'Cut');
 		});
 		cutAllBtn.style.minWidth = '110px'; // reserve the armed label's width
@@ -3683,8 +3789,11 @@ ${COMMON_CSS}
 		// Flush an in-flight inline edit before its node is discarded, otherwise
 		// a save triggered by an unrelated action silently loses the keystrokes.
 		for (const cel of [...list.querySelectorAll('.rf-comment[contenteditable="true"]')]) {
-			const idx = parseInt(cel.closest('.rf-card')?.getAttribute('data-idx'), 10);
-			const a = annotations[idx];
+			// Resolve by stable card id, never by positional data-idx: a cross-tab
+			// delete/reorder since the edit began would otherwise flush the draft
+			// onto whichever record now sits at that index.
+			const cardId = cel.closest('.rf-card')?.getAttribute('data-id');
+			const a = annotations.find(x => x.id === cardId);
 			if (a) editAnnotationById(a.id, row => { row.comment = cel.textContent.trim(); });
 		}
 		// The rebuild below destroys whichever card control holds focus (delete,
@@ -3757,6 +3866,7 @@ ${COMMON_CSS}
 			const card = document.createElement('div');
 			card.className = 'rf-card';
 			card.setAttribute('data-idx', String(i));
+			card.setAttribute('data-id', a.id);
 			const body = document.createElement('div');
 			body.style.cssText = 'display:flex;justify-content:space-between;align-items:flex-start;gap:8px';
 			const left = document.createElement('div');
@@ -4249,7 +4359,7 @@ ${COMMON_CSS}
 			selector: describeElement(el),
 			framePath: framePathFor(el),
 			tag: el.tagName.toLowerCase(),
-			text: getTextSnippet(el),
+			text: stripBidi(getTextSnippet(el)),
 			styles,
 			looks: getLooks(styles),
 			rect: getBoundingRect(el),
