@@ -1,0 +1,121 @@
+# Pattern contracts
+
+One owner per pattern. When behavior changes, update the owning section in
+the same commit. Test names (`check(...)` strings) are the executable spec;
+this file is the readable one. If this file and the code disagree, the code
+and tests win — and the disagreement is a bug to file, not to work around.
+
+## Placement (`placePopover` / `resolvePopoverPos`, `POPOVER_INSETS`)
+
+- Branch order at choice time (open/zoom/reset): below → above → right →
+  left → overlap-clamped. Below/above/right/left each require a full fit;
+  overlap clamps to the 8px pad (`POPOVER_INSETS` is the single edge policy).
+- The chosen side is **sticky for the whole edit**: anchor-follow passes
+  reuse it clamped to the viewport; only open, zoom retarget, and
+  Alt+Shift+R re-choose. Sticky clamping can cover the target on extreme
+  resize/reflow — accepted tradeoff against mid-edit teleporting.
+- Height changes re-place on the same side (ResizeObserver on the popover +
+  height in the anchor key), so growth never spills off-screen.
+- A dragged offset overrides placement entirely, clamped per axis; it
+  persists per origin across popovers until Cancel/Escape or Alt+Shift+R.
+- Pinned by: `test/run10.js` (five-branch matrix), `test/run19.js`
+  (height growth, side stickiness).
+
+## Focus parking & Tab containment
+
+- Primary focus returns: popover close → pre-open element (deep-resolved
+  through shadow roots via `returnFocusTarget`); panel-origin popovers →
+  the panel control; panel close → its opener (FAB button resolved deeply,
+  revealed first if concealed). No predecessor → the FAB (revealed first).
+- A removed/disconnected return target falls to the next successor in the
+  chain — never silently to `<body>` while a surface is open or just closed.
+- Tab cycles inside popover and panel (wrap at both ends, `containTab`),
+  except during pick mode, where containment stands down so Tab can reach
+  page targets. This is **containment, not modality**: both surfaces are
+  deliberately pointer-non-modal and neither claims `aria-modal`.
+- Every internal `focus()` uses `{preventScroll: true}`.
+- Pinned by: `test/run19.js`, `test/run20.js`, `test/run21.js`,
+  `test/run25.js`, `test/run30.js`, `test/run33.js`.
+
+## Escape ladder
+
+Order: pick mode → inline panel edit (when the event is in it) → dirty
+popover draft (two-stage: park focus on Cancel, second press cancels) →
+panel quick draft (two-stage: park on Close) → pristine popover → panel.
+Dirty means the user changed comment/category/styles/destination or made a
+*membership* change themselves; page-side element removal re-syncs the
+selection but never counts as user work, so a pristine lost popover closes
+on one Escape. Escape is consumed (`killEvent`) whenever a surface handles
+it, so it cannot also dismiss the host page's dialog.
+Pinned by: `test/run12.js`, `test/run22.js`, `test/run29.js`.
+
+## Transactional commit (`commit` / `save` / `persist`)
+
+- Every mutation goes through `commit()`: snapshot (per-record shallow
+  copies + tombstone set) → mutate → `save()`. On write failure the
+  snapshot is restored **with the same object identities** (fields restored
+  in place), so live references (open popover's editRef) keep resolving.
+- `save(quietFail)`: quota failures roll back and toast generically unless
+  quiet; popover Submit passes `quietFail` and composes one
+  "Not saved — storage full; export before closing" error.
+- Storage-unavailable boots (reads throw) are an honest in-memory session:
+  `save()` reports success in-memory with a one-time warning toast; quota
+  failures (reads work, writes throw) still roll back.
+- Cut All deletes only records whose `ts` still matches the exported
+  snapshot (edits made during the clipboard await survive).
+- Pinned by: `test/run23.js`, `test/run27.js`, `test/run31.js`.
+
+## Picking contract (`PICK_MODES`)
+
+- Modes: `member` (convert = element itself) and `destination`
+  (convert = stored ref). Rejection is via `rejectIf(el, pickMode)`
+  returning a toast string or null; hover never rejects differently —
+  the outline shows the same target a click would take.
+- **Pierce policy (declared):** chord picking always scans past scrim/
+  guidance layers; pick modes pierce only when the hit target is itself a
+  layer surface. Same verb, deliberately different hit-test.
+- Keyboard completion: during pick, Tab reaches page focusables
+  (containment stands down), `focusin` previews the outline, Enter confirms
+  the focused element through the same reject/convert path (and never
+  activates the host control). Non-focusable targets are pointer-only by
+  necessity. Banner is focusable; Enter/Space or click cancels; Esc always
+  cancels and restores the parked draft.
+- Pinned by: `test/run2.js`, `test/run24.js`, `test/run33.js`.
+
+## FAB state machine
+
+- One button, three jobs by state: open panel (✏), close panel (✕, FAB
+  concealed instead at ≤444px while panel open), return popover (↺).
+  `syncFabPresentation` derives glyph/label/offset from live state;
+  `fabRevealed` records the revealed state independently of the
+  narrow-panel concealment so resize grow-back restores it.
+- Every reveal path arms the conceal grace (`scheduleConcealFab`); the
+  timer re-checks focused/hovered/popover/pick/panel-open/annotations[]
+  before concealing, and reschedules while focused or hovered.
+- Reveal paths: chord hold, bottom-right corner hover, annotations-present
+  at boot, long-press annotation, close fallbacks (panel/popover), resize
+  restore. Concealed means `visibility:hidden` + `tabIndex=-1` — never a
+  tab stop, never hit-testable.
+- Pinned by: `test/run20.js`, `test/run25.js`, `test/run28.js`, `test/run34.js`.
+
+## Data contracts
+
+- Envelope: `{annotations, deleted[]}` under one localStorage key; legacy
+  bare arrays load via deterministic ids. Tombstones cap at 200.
+- Stored rows are shape-validated (`sanitizeStoredRow`) on BOTH hydrate and
+  reconcile: wrong-typed containers drop to null, scalars coerce
+  display-faithfully, non-object rows are skipped; skipped rows preserve
+  the raw blob to the `.corrupt` recovery key before any overwrite.
+  Validation must never silently rewrite stored originals beyond that.
+- URL privacy (`safeUrl`/`sanitizeUrlObject`, one authority): userinfo
+  dropped; credential-like params (`token|auth|key|secret|code|session|sig|
+  password|passwd|pwd|pass|access|jwt|otp|ticket|credential|bearer`)
+  filtered from search and from route-fragment queries; non-route fragments
+  dropped; route fragments kept. Applied at capture and on every export
+  (JSON `route` included); malformed URLs get the regex scrub fallback.
+- Markdown: every page-derived field passes `mdInline`; multi-line fields
+  pass `mdBlock` (continuations quoted, first line forge-guarded). Bidi
+  embedding/override controls (U+202A–202E, U+2066–2069) are stripped at
+  capture and export; ordinary RTL marks are preserved.
+- Pinned by: `test/run12.js`, `test/run23.js`, `test/run26.js` (style
+  validation), `test/run31.js`.
