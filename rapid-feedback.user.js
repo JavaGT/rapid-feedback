@@ -1553,9 +1553,12 @@
 		if (storageUnavailable) {
 			if (!storageWarningShown) {
 				storageWarningShown = true;
-				showToast('Storage unavailable — session is in-memory only', 'error');
+				showToast('Storage unavailable \u2014 session is in-memory only', 'error');
 			}
-			return false;
+			// In-memory session is the degraded mode here: report success so the
+			// transactional commit keeps the change for this session instead of
+			// rolling back every edit. (Quota failures below still roll back.)
+			return true;
 		}
 		try {
 			reconcileStored();
@@ -1565,7 +1568,7 @@
 			}));
 			return true;
 		} catch {
-			showToast('Could not save — storage full', 'error');
+			showToast('Could not save \u2014 storage full', 'error');
 			return false;
 		}
 	}
@@ -2911,7 +2914,7 @@ ${COMMON_CSS}
 		// Actions
 		// The non-primary members, frozen into the shape the export and storage use.
 		function memberRefs() {
-			const refs = members.slice(1).map(captureRef).concat(missingMembers);
+			const refs = members.slice(1).filter(m => m.isConnected).map(captureRef).concat(missingMembers);
 			return refs.length ? refs : null;
 		}
 
@@ -3061,7 +3064,18 @@ ${COMMON_CSS}
 		// suspends when idle, so it can't be relied on to notice; a MutationObserver
 		// stays silent until the page actually mutates, then runs one cheap
 		// connectivity check. Revival is just syncSelection() re-running.
+		let lastConnectedCount = members.length;
 		const onDomChange = () => {
+			// Any connectivity change re-syncs, not just total loss: without it a
+			// partially removed group keeps showing (and saving) its dead members
+			// with a stale count. syncSelection filters the dead, re-seats the
+			// primary on a survivor, and drops to the lost state when none remain.
+			const connectedCount = members.filter(m => m.isConnected).length;
+			if (connectedCount !== lastConnectedCount) {
+				lastConnectedCount = connectedCount;
+				syncSelection();
+				return;
+			}
 			if (members.some(m => m.isConnected)) {
 				if (popover.classList.contains('rf-lost')) syncSelection();
 				return;
@@ -3114,12 +3128,22 @@ ${COMMON_CSS}
 	// string is atomic and complete, even for properties other code changed in
 	// the meantime (a per-property diff would miss those).
 	function applyStyle(prop, val, adjustedStyles) {
-		if (!val) delete adjustedStyles[prop];
-		else adjustedStyles[prop] = val;
+		// Only values the element actually accepts count as tweaks: recording an
+		// invalid value would export a tweak that was never on the page, and
+		// would let an otherwise-empty submit pass as style-only. Invalid
+		// behaves like empty (drops the tweak, removes the property) \u2014 which
+		// also makes half-typed values inert until they become valid.
+		let effective = val || null;
+		if (effective) {
+			try { if (typeof CSS !== 'undefined' && CSS.supports && !CSS.supports(prop, effective)) effective = null; }
+			catch { effective = null; }
+		}
+		if (!effective) delete adjustedStyles[prop];
+		else adjustedStyles[prop] = effective;
 		for (const el of styleTargets) {
 			if (styleSnapshot && !styleSnapshot.has(el)) styleSnapshot.set(el, el.getAttribute('style'));
-			if (!val) el.style.removeProperty(prop);
-			else el.style.setProperty(prop, val);
+			if (!effective) el.style.removeProperty(prop);
+			else el.style.setProperty(prop, effective);
 		}
 	}
 
