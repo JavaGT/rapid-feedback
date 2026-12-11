@@ -2192,15 +2192,31 @@ ${COMMON_CSS}
 		});
 	}
 
+	// The element to refocus when a surface closes. document.activeElement only
+	// names the shadow HOST for anything focused inside a shadow root, and a
+	// plain host div is not focusable \u2014 restoring it silently leaves focus on
+	// <body>. Resolve through our own retained roots first (closed in prod),
+	// then through any open page shadow roots.
+	function returnFocusTarget() {
+		let el = document.activeElement;
+		if (!el || el.nodeType !== 1) return null;
+		for (const root of [panelRoot, popoverRoot, fabEl?.root]) {
+			if (root?.host === el && root.activeElement) return root.activeElement;
+		}
+		while (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+		return el;
+	}
+
 	// --- Show popover (shadow DOM, tabbed comment-first) ---
 	function showPopover(el, data, initial) {
 		const prior = document.activeElement;
 		const panelPrior = prior === panelEl && panelRoot ? panelRoot.activeElement : null;
+		const priorDeep = returnFocusTarget();
 		hidePopover();
 		// Record the return targets only AFTER hidePopover: it consumes the
 		// previous popover's targets, so recording first would clear the new
 		// popover's own restore target before it ever opened.
-		restoreFocusEl = prior && prior.nodeType === 1 && prior !== document.body && !isRfChrome(prior) ? prior : null;
+		restoreFocusEl = prior && prior.nodeType === 1 && prior !== document.body && !isRfChrome(prior) ? priorDeep : null;
 		popoverPanelReturnEl = panelPrior;
 		// Pin the record being edited by identity so a panel delete that shifts
 		// array indices mid-edit cannot redirect Submit onto another annotation.
@@ -2225,6 +2241,7 @@ ${COMMON_CSS}
 		popover.className = 'rf-popover';
 		popover.style.pointerEvents = 'auto';
 		popover.setAttribute('role', 'dialog');
+		popover.setAttribute('aria-modal', 'true');
 		popover.setAttribute('aria-label', 'Add feedback for ' + (data?.tag || 'element'));
 
 		// Drag handle. The whole strip is the grip; the drag threshold inside
@@ -2632,6 +2649,7 @@ ${COMMON_CSS}
 		commentBody.setAttribute('aria-labelledby', 'rf-tab-comment');
 		const ta = document.createElement('textarea');
 		ta.className = 'rf-popover-ta';
+		ta.setAttribute('aria-label', 'Feedback comment');
 		ta.placeholder = 'What should change? (⌘/Ctrl+Enter to submit)';
 		if (initial?.comment) ta.value = initial.comment;
 		commentBody.appendChild(ta);
@@ -3265,6 +3283,7 @@ ${COMMON_CSS}
 		panel.className = 'rf-panel';
 		panel.style.pointerEvents = 'auto';
 		panel.setAttribute('role', 'dialog');
+		panel.setAttribute('aria-modal', 'true');
 		panel.setAttribute('aria-label', 'Rapid Feedback panel');
 
 		const header = document.createElement('div');
@@ -3496,6 +3515,7 @@ ${COMMON_CSS}
 		genTa.className = 'rf-popover-ta';
 		genTa.style.cssText = 'min-height:44px;margin-bottom:6px';
 		genTa.placeholder = 'Quick feedback\u2026 Ctrl+Enter sends';
+		genTa.setAttribute('aria-label', 'Quick feedback');
 		const genBtn = document.createElement('button');
 		genBtn.className = 'rf-btn';
 		genBtn.textContent = 'Send';
@@ -3647,6 +3667,7 @@ ${COMMON_CSS}
 			}
 			const commentEl = document.createElement('div');
 			commentEl.className = 'rf-comment';
+			commentEl.setAttribute('aria-label', 'Annotation comment');
 			commentEl.textContent = a.comment || '';
 			left.appendChild(commentEl);
 			if (a.adjustedStyles && Object.keys(a.adjustedStyles).length) {
@@ -3708,15 +3729,20 @@ ${COMMON_CSS}
 		panelEl.style.setProperty('display', 'block', 'important');
 		renderPanelList();
 		syncFabPresentation();
-		panelReturnFocus = document.activeElement?.nodeType === 1 ? document.activeElement : null;
+		panelReturnFocus = document.activeElement === panelEl ? null : returnFocusTarget();
 		if (!popoverEl) panelRoot?.querySelector('.rf-panel-header [aria-label="Close feedback panel"]')?.focus({ preventScroll: true });
 	}
 
 	function closePanel() {
 		if (panelEl) panelEl.style.setProperty('display', 'none', 'important');
 		syncFabPresentation();
-		if (panelReturnFocus?.isConnected) {
-			try { panelReturnFocus.focus({ preventScroll: true }); } catch {}
+		const returnTarget = panelReturnFocus && panelReturnFocus !== document.body && panelReturnFocus.isConnected ? panelReturnFocus : null;
+		if (returnTarget) {
+			try { returnTarget.focus({ preventScroll: true }); } catch {}
+		} else if (fabEl?.btn.classList.contains('rf-fab-on')) {
+			// Opened with no focusable predecessor (e.g. chord double-tap): land
+			// on the revealed FAB instead of dropping focus to <body>.
+			try { fabEl.btn.focus({ preventScroll: true }); } catch {}
 		}
 		panelReturnFocus = null;
 	}
