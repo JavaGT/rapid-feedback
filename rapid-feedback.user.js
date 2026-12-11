@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.30
+// @version      5.31
+// @note         v5.31: the popover no longer jumps or loses focus mid-edit — it re-places when its own height changes (Styles tab, Select similar, member edits) instead of spilling off-screen, keeps its chosen side while live style tweaks resize the target instead of teleporting across it, and keyboard focus survives member/card deletions, panel-origin saves, and the first Escape (focus is parked, never dropped on <body>)
 // @note         v5.30: a press in the feedback window is absorbed for plain-div modals too (Scope's intake surface closed when the editor was clicked): the press is presented as inside the host surface — top-layer dialog, plain modal, or role=dialog box — by composed path and by target, on pointer and mouse events alike; genuine clicks away still dismiss
 // @note         v5.29: a press in the feedback editor is no longer read as a backdrop press by ui-sdk-style surfaces (Command palette), which used to dismiss them; genuine clicks away still do
 // @note         v5.28: no first-run popup — loading a page shows nothing until the chord is held or the panel is opened; the panel's ? button still carries the gesture reminder
@@ -301,6 +302,13 @@
 	let popoverEl = null;
 	// Focus to return to when the popover closes; restored only if still live.
 	let restoreFocusEl = null;
+	// Panel control the popover was opened from (its ✎ button), so closing can
+	// hand focus back into the panel instead of dropping it on <body>.
+	let popoverPanelReturnEl = null;
+	// Placement side chosen for the open popover. Kept for the whole session so
+	// live edits that resize the target cannot teleport the popover to another
+	// side of it mid-interaction; only open/zoom/reset may choose a new side.
+	let popoverSide = null;
 	// Reports whether the open popover's draft holds user work worth protecting
 	// from a reflex Escape. Assigned in showPopover, cleared in hidePopover.
 	let popoverDraftGuard = null;
@@ -1931,6 +1939,7 @@ ${COMMON_CSS}
 	function scheduleConcealFab() {
 		clearTimeout(fabGraceTimer);
 		fabGraceTimer = setTimeout(() => {
+			if (fabEl?.root.activeElement === fabEl.btn) { scheduleConcealFab(); return; }
 			if (fabHovered()) { scheduleConcealFab(); return; }
 			if (popoverEl || pickMode || (panelEl && panelEl.style.display !== 'none')) return;
 			concealFab();
@@ -1978,7 +1987,26 @@ ${COMMON_CSS}
 
 	// Place the popover for `targetRect`: honor the user's dragged offset when one
 	// is set (clamped to the viewport), otherwise the automatic placement.
-	function placePopoverAt(host, targetRect, popoverH) {
+	// `freshSide` re-chooses the branch (open/zoom/reset); anchor-follow passes
+	// keep the side chosen at open so the popover never teleports mid-session.
+	function resolvePopoverPos(targetRect, popoverH, freshSide) {
+		const { gap, pad } = POPOVER_INSETS;
+		const r = targetRect;
+		const h = popoverH || 480;
+		const clampTop = (v) => clamp(v, pad, Math.max(pad, innerHeight - h - pad));
+		const clampLeft = (v) => clamp(v, pad, Math.max(pad, innerWidth - POPOVER_W - pad));
+		if (!freshSide && popoverSide && popoverSide !== 'overlap') {
+			if (popoverSide === 'below') return { top: clampTop(r.bottom + gap), left: clampLeft(r.left) };
+			if (popoverSide === 'above') return { top: clampTop(r.top - h - gap), left: clampLeft(r.left) };
+			if (popoverSide === 'right') return { top: clampTop(r.top), left: clampLeft(r.right + gap) };
+			if (popoverSide === 'left') return { top: clampTop(r.top), left: clampLeft(r.left - POPOVER_W - gap) };
+		}
+		const pos = placePopover(targetRect, POPOVER_W, h);
+		popoverSide = pos.side;
+		return pos;
+	}
+
+	function placePopoverAt(host, targetRect, popoverH, freshSide) {
 		if (popoverOffset) {
 			const h = popoverH || measurePopover();
 			const { pad } = POPOVER_INSETS;
@@ -1987,7 +2015,7 @@ ${COMMON_CSS}
 				clamp(popoverOffset.x, pad, Math.max(pad, innerWidth - POPOVER_W - pad)));
 			return;
 		}
-		const pos = placePopover(targetRect, POPOVER_W, popoverH);
+		const pos = resolvePopoverPos(targetRect, popoverH, freshSide);
 		applyPopoverPosition(host, pos.top, pos.left);
 	}
 
@@ -1999,7 +2027,8 @@ ${COMMON_CSS}
 		if (popoverEl) {
 			const el = anchor?.getTarget?.();
 			const rect = el?.isConnected ? getFixedRect(el) : centeredFallbackRect();
-			placePopoverAt(popoverEl, rect, measurePopover());
+			popoverSide = null;
+			placePopoverAt(popoverEl, rect, measurePopover(), true);
 			anchor?.wake?.();
 		}
 		showToast('Popover returned to its target');
@@ -2008,12 +2037,12 @@ ${COMMON_CSS}
 	function placePopover(targetRect, popoverW, popoverH) {
 		const { gap, pad } = POPOVER_INSETS;
 		const r = targetRect;
-		if (r.bottom + popoverH + gap + pad <= innerHeight) return { top: r.bottom + gap, left: clamp(r.left, pad, innerWidth - popoverW - pad) };
-		if (r.top - popoverH - gap >= pad) return { top: r.top - popoverH - gap, left: clamp(r.left, pad, innerWidth - popoverW - pad) };
-		if (r.right + popoverW + gap + pad <= innerWidth) return { top: clamp(r.top, pad, innerHeight - popoverH - pad), left: r.right + gap };
-		if (r.left - popoverW - gap >= pad) return { top: clamp(r.top, pad, innerHeight - popoverH - pad), left: r.left - popoverW - gap };
+		if (r.bottom + popoverH + gap + pad <= innerHeight) return { top: r.bottom + gap, left: clamp(r.left, pad, innerWidth - popoverW - pad), side: 'below' };
+		if (r.top - popoverH - gap >= pad) return { top: r.top - popoverH - gap, left: clamp(r.left, pad, innerWidth - popoverW - pad), side: 'above' };
+		if (r.right + popoverW + gap + pad <= innerWidth) return { top: clamp(r.top, pad, innerHeight - popoverH - pad), left: r.right + gap, side: 'right' };
+		if (r.left - popoverW - gap >= pad) return { top: clamp(r.top, pad, innerHeight - popoverH - pad), left: r.left - popoverW - gap, side: 'left' };
 		const bestY = r.top > innerHeight / 2 ? r.top - popoverH - gap : r.bottom + gap;
-		return { top: clamp(bestY, pad, innerHeight - popoverH - pad), left: clamp(r.left, pad, innerWidth - popoverW - pad) };
+		return { top: clamp(bestY, pad, innerHeight - popoverH - pad), left: clamp(r.left, pad, innerWidth - popoverW - pad), side: 'overlap' };
 	}
 
 	// Rect used when the anchor target is gone (e.g. the page re-rendered under
@@ -2038,11 +2067,12 @@ ${COMMON_CSS}
 			const el = anchor.getTarget();
 			if (el && el.isConnected) {
 				const r = getFixedRect(el);
-				const key = r.top + ':' + r.left + ':' + r.width + ':' + r.height + ':' + innerWidth + ':' + innerHeight;
+				const popH = measurePopover();
+				const key = r.top + ':' + r.left + ':' + r.width + ':' + r.height + ':' + innerWidth + ':' + innerHeight + ':' + popH;
 				if (key !== anchor.last) {
 					anchor.last = key;
 					changed = true;
-					placePopoverAt(anchor.host, r, measurePopover());
+					placePopoverAt(anchor.host, r, popH);
 					if (outlineEl) positionOutline(el);
 				}
 			}
@@ -2093,6 +2123,20 @@ ${COMMON_CSS}
 			if (records.some(r => !isRfChrome(r.target))) anchor.wake();
 		});
 		anchor.attrObserver.observe(document, { subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open'] });
+		// Height changes inside the popover itself (tab switch, selection list
+		// growth, lost state, textarea resize) must re-place it on the same side
+		// or the bottom spills off-screen until the target happens to move. The
+		// anchor loop suspends when idle, so an observer is what wakes it. The
+		// re-place only sets a transform, which never resizes the popover, so
+		// this cannot loop.
+		anchor.ro = null;
+		try {
+			const popEl = popoverRoot?.querySelector('.rf-popover');
+			if (popEl && typeof ResizeObserver !== 'undefined') {
+				anchor.ro = new ResizeObserver(() => anchor.wake());
+				anchor.ro.observe(popEl);
+			}
+		} catch {}
 		anchor.lastScrollX = scrollX; anchor.lastScrollY = scrollY;
 		anchor.lastW = innerWidth; anchor.lastH = innerHeight;
 		anchor.raf = requestAnimationFrame(tick);
@@ -2105,6 +2149,7 @@ ${COMMON_CSS}
 		removeEventListener('wheel', anchor.wheelWake, { capture: true });
 		removeEventListener('pointerdown', anchor.wheelWake, { capture: true });
 		anchor.attrObserver?.disconnect();
+		anchor.ro?.disconnect();
 		for (const doc of anchor.scrollDocuments) doc.removeEventListener('scroll', anchor.wake, { capture: true });
 		removeEventListener('resize', anchor.wake);
 		const vv = window.visualViewport;
@@ -2120,8 +2165,13 @@ ${COMMON_CSS}
 	// --- Show popover (shadow DOM, tabbed comment-first) ---
 	function showPopover(el, data, initial) {
 		const prior = document.activeElement;
-		restoreFocusEl = prior && prior.nodeType === 1 && prior !== document.body && !isRfChrome(prior) ? prior : null;
+		const panelPrior = prior === panelEl && panelRoot ? panelRoot.activeElement : null;
 		hidePopover();
+		// Record the return targets only AFTER hidePopover: it consumes the
+		// previous popover's targets, so recording first would clear the new
+		// popover's own restore target before it ever opened.
+		restoreFocusEl = prior && prior.nodeType === 1 && prior !== document.body && !isRfChrome(prior) ? prior : null;
+		popoverPanelReturnEl = panelPrior;
 		// Pin the record being edited by identity so a panel delete that shifts
 		// array indices mid-edit cannot redirect Submit onto another annotation.
 		if (initial && Number.isInteger(initial.editIndex) && !initial.editRef && annotations[initial.editIndex]) {
@@ -2269,7 +2319,7 @@ ${COMMON_CSS}
 
 		function repositionTo(target) {
 			const r = getFixedRect(target);
-			placePopoverAt(host, r, popover.offsetHeight || 480);
+			placePopoverAt(host, r, popover.offsetHeight || 480, true);
 		}
 
 		// Everything that has to agree with the current selection: the page markers,
@@ -2324,6 +2374,18 @@ ${COMMON_CSS}
 			repositionTo(next);
 		}
 
+		// renderMembers rebuilds the rows, destroying the button just clicked;
+		// without this, keyboard focus falls to <body> mid-selection-editing.
+		// Land on the same row's × (the row that took its place), or Add element
+		// when the list itself is gone.
+		function focusMemberControl(rowIndex) {
+			const rows = [...selList.querySelectorAll('.rf-sel-row')];
+			if (!rows.length) { addBtn.focus({ preventScroll: true }); return; }
+			const row = rows[Math.min(Math.max(rowIndex, 0), rows.length - 1)];
+			const del = [...row.querySelectorAll('.rf-sel-act')].find(b => b.textContent === '×');
+			(del || row.querySelector('.rf-sel-act'))?.focus({ preventScroll: true });
+		}
+
 		function renderMembers() {
 			const total = members.length + missingMembers.length;
 			selCount.textContent = 'Selection — ' + total + (total === 1 ? ' element' : ' elements');
@@ -2360,6 +2422,7 @@ ${COMMON_CSS}
 							members.splice(i, 1);
 							members.unshift(m);
 							setPrimary(m);
+							focusMemberControl(0);
 						});
 						row.appendChild(star);
 					}
@@ -2373,6 +2436,7 @@ ${COMMON_CSS}
 						members.splice(i, 1);
 						if (i === 0) setPrimary(members[0]);
 						else syncSelection();
+						focusMemberControl(i);
 					});
 					row.appendChild(del);
 					row.addEventListener('mouseenter', () => showOutline(m, i === 0 ? 'target' : 'member'));
@@ -2391,7 +2455,7 @@ ${COMMON_CSS}
 					del.textContent = '×';
 					del.title = 'Drop unresolvable member';
 					del.setAttribute('aria-label', 'Drop unresolvable member');
-					del.addEventListener('click', () => { touchDraft(); missingMembers.splice(i, 1); renderMembers(); });
+					del.addEventListener('click', () => { touchDraft(); missingMembers.splice(i, 1); renderMembers(); focusMemberControl(members.length + i); });
 					row.appendChild(name);
 					row.appendChild(del);
 					selList.appendChild(row);
@@ -2706,7 +2770,7 @@ ${COMMON_CSS}
 			stylesTab.tabIndex = comment ? -1 : 0;
 			commentBody.style.display = comment ? 'block' : 'none';
 			stylesBody.style.display = comment ? 'none' : 'block';
-			(comment ? commentTab : stylesTab).focus();
+			(comment ? commentTab : stylesTab).focus({ preventScroll: true });
 		}
 		commentTab.addEventListener('click', () => selectTab('comment'));
 		stylesTab.addEventListener('click', () => selectTab('styles'));
@@ -2805,7 +2869,14 @@ ${COMMON_CSS}
 				const at = annotations.indexOf(written);
 				const card = panelCategoryFilter ? null
 					: panelListEl.querySelector('.rf-card[data-idx="' + at + '"]');
-				if (card) card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+				if (card) {
+					// Scroll only the list, never the page: scrollIntoView also
+					// drags every scrollable ancestor along, page included.
+					const listRect = panelListEl.getBoundingClientRect();
+					const cr = card.getBoundingClientRect();
+					if (cr.top < listRect.top) panelListEl.scrollTop -= listRect.top - cr.top;
+					else if (cr.bottom > listRect.bottom) panelListEl.scrollTop += cr.bottom - listRect.bottom;
+				}
 				else panelListEl.scrollTop = panelSortNewest ? 0 : panelListEl.scrollHeight;
 			}
 		}
@@ -2843,7 +2914,7 @@ ${COMMON_CSS}
 		root.appendChild(popover);
 
 		host.style.position = 'fixed';
-		placePopoverAt(host, getFixedRect(el), popover.offsetHeight || 480);
+		placePopoverAt(host, getFixedRect(el), popover.offsetHeight || 480, true);
 
 		popoverEl = host;
 		popoverRoot = root;
@@ -2861,6 +2932,9 @@ ${COMMON_CSS}
 		// Draws the markers, points live styles at the whole selection and re-applies
 		// any edits carried back from a pick mode.
 		syncSelection();
+		// syncSelection can grow/shrink the popover (selection list, zoom row);
+		// re-place with the settled height before anyone sees it.
+		placePopoverAt(host, getFixedRect(el), popover.offsetHeight || 480, true);
 		startAnchor(host, () => zoomTarget);
 		// SPA re-renders can remove every selected element mid-draft. The anchor loop
 		// suspends when idle, so it can't be relied on to notice; a MutationObserver
@@ -2883,7 +2957,7 @@ ${COMMON_CSS}
 			}
 		}
 		syncFabPresentation();
-		ta.focus();
+		ta.focus({ preventScroll: true });
 	}
 
 	// A group is just the multi-member case of an annotation, so it reuses the same
@@ -2976,6 +3050,7 @@ ${COMMON_CSS}
 	}
 
 	function hidePopover() {
+		const editRefAtHide = activeEditRef;
 		if (drag) {
 			removeEventListener('pointermove', drag.move);
 			removeEventListener('pointerup', drag.up);
@@ -3000,8 +3075,21 @@ ${COMMON_CSS}
 		hideOutline();
 		clearSelectionMarkers();
 		stopAnchor();
+		const panelReturnEl = popoverPanelReturnEl;
+		popoverPanelReturnEl = null;
+		popoverSide = null;
 		if (restoreFocusEl?.isConnected) {
 			try { restoreFocusEl.focus({ preventScroll: true }); } catch {}
+		} else if (panelReturnEl?.isConnected) {
+			try { panelReturnEl.focus({ preventScroll: true }); } catch {}
+		} else if (panelReturnEl && panelEl?.isConnected && panelEl.style.display !== 'none' && panelListEl) {
+			// The panel rebuilt under the open popover (a save), so the exact
+			// button is gone: refocus the edited card's Edit button instead.
+			const editIdx = editRefAtHide ? annotations.findIndex(a => a === editRefAtHide || (editRefAtHide.id && a.id === editRefAtHide.id)) : -1;
+			const card = editIdx >= 0 ? panelListEl.querySelector('.rf-card[data-idx="' + editIdx + '"]') : null;
+			const target = card?.querySelector('.rf-btn-icon:not(.rf-btn-del):not(.rf-btn-revert)')
+				|| panelRoot?.querySelector('.rf-panel-header button');
+			try { target?.focus({ preventScroll: true }); } catch {}
 		}
 		restoreFocusEl = null;
 		syncFabPresentation();
@@ -3082,7 +3170,7 @@ ${COMMON_CSS}
 	function currentAutoPosition(host) {
 		const el = anchor?.getTarget?.() || null;
 		const r = el?.isConnected ? getFixedRect(el) : { bottom: 80, left: Math.max(POPOVER_INSETS.pad, (innerWidth - POPOVER_W) / 2), top: 80 };
-		const pos = placePopover(r, POPOVER_W, measurePopover());
+		const pos = resolvePopoverPos(r, measurePopover(), false);
 		return { x: pos.left, y: pos.top };
 	}
 
@@ -3261,7 +3349,7 @@ ${COMMON_CSS}
 			cel.addEventListener('keydown', (e) => {
 				if (IS_SAVE_KEY(e)) { e.preventDefault(); e.stopPropagation(); saveInline(); }
 			});
-			cel.focus();
+			cel.focus({ preventScroll: true });
 		}
 
 		// Edit/delete delegation. e.target may be presented as a host modal's
@@ -3366,6 +3454,38 @@ ${COMMON_CSS}
 			const a = annotations[idx];
 			if (a) editAnnotationById(a.id, row => { row.comment = cel.textContent.trim(); });
 		}
+		// The rebuild below destroys whichever card control holds focus (delete,
+		// edit, revert, or an inline comment being flushed above); without this,
+		// keyboard focus falls to <body> while the panel stays open. Remember
+		// the card by annotation id plus its visible position, then land on the
+		// same control kind on that card (or its successor if it was deleted).
+		let focusRestore = null;
+		const restoreListFocus = () => {
+			if (!focusRestore) return;
+			const cards = [...list.querySelectorAll('.rf-card')];
+			if (!cards.length) { panelRoot?.querySelector('.rf-panel-header button')?.focus({ preventScroll: true }); return; }
+			let card = null;
+			if (focusRestore.annId) {
+				const idx = annotations.findIndex(a => a.id === focusRestore.annId);
+				if (idx >= 0) card = cards.find(c => c.getAttribute('data-idx') === String(idx));
+			}
+			card = card || cards[Math.min(Math.max(focusRestore.at, 0), cards.length - 1)];
+			const btn = focusRestore.kind === 'del' ? card.querySelector('.rf-btn-del')
+				: focusRestore.kind === 'revert' ? card.querySelector('.rf-btn-revert') : null;
+			(btn || card.querySelector('.rf-btn-icon:not(.rf-btn-del):not(.rf-btn-revert)') || card.querySelector('.rf-btn-del'))?.focus({ preventScroll: true });
+		};
+		const activeEl = panelRoot?.activeElement;
+		if (activeEl && list.contains(activeEl)) {
+			const card = activeEl.closest('.rf-card');
+			if (card) {
+				const idx = parseInt(card.getAttribute('data-idx'), 10);
+				focusRestore = {
+					annId: annotations[idx]?.id,
+					at: [...list.querySelectorAll('.rf-card')].indexOf(card),
+					kind: activeEl.classList.contains('rf-btn-del') ? 'del' : activeEl.classList.contains('rf-btn-revert') ? 'revert' : 'edit',
+				};
+			}
+		}
 		// Every field the card rendering reads must be in the signature, or a
 		// cross-tab change to text/selector/target details leaves a stale card.
 		const sig = JSON.stringify([panelSortNewest, panelCategoryFilter, annotations.map(a => [
@@ -3395,6 +3515,7 @@ ${COMMON_CSS}
 				? 'No feedback in this category.'
 				: 'No annotations yet. ' + CHORD_HINT + ' any element.';
 			list.appendChild(empty);
+			restoreListFocus();
 			return;
 		}
 		for (const { a, i } of rows) {
@@ -3482,6 +3603,7 @@ ${COMMON_CSS}
 			list.appendChild(card);
 		}
 		list.scrollTop = keepScroll;
+		restoreListFocus();
 		} finally { renderingPanel = false; }
 	}
 
@@ -3493,7 +3615,7 @@ ${COMMON_CSS}
 		renderPanelList();
 		syncFabPresentation();
 		panelReturnFocus = document.activeElement?.nodeType === 1 ? document.activeElement : null;
-		if (!popoverEl) panelRoot?.querySelector('.rf-panel-header button')?.focus();
+		if (!popoverEl) panelRoot?.querySelector('.rf-panel-header button')?.focus({ preventScroll: true });
 	}
 
 	function closePanel() {
@@ -4187,14 +4309,23 @@ ${COMMON_CSS}
 					return;
 				}
 				draftEscSignature = sig;
-				if (editable) { try { editable.blur(); } catch {} }
+				if (editable) {
+					// Leave the comment box without leaving the popover: park focus
+					// on Cancel instead of dropping it on <body>. The second
+					// Escape still cancels, and Tab gets back to the actions.
+					const cancelBtn = popoverRoot?.contains(editable) ? popoverRoot.querySelector('.rf-actions .rf-btn') : null;
+					try { if (cancelBtn) cancelBtn.focus({ preventScroll: true }); else editable.blur(); } catch {}
+				}
 				return;
 			}
 			if (panelQuickDirty()) {
 				killEvent(e);
 				if (draftEscSignature === 'panel') { draftEscSignature = null; closePanel(); return; }
 				draftEscSignature = 'panel';
-				if (editable) { try { editable.blur(); } catch {} }
+				if (editable) {
+					const closeBtn = panelRoot?.contains(editable) ? panelRoot.querySelector('[aria-label="Close feedback panel"]') : null;
+					try { if (closeBtn) closeBtn.focus({ preventScroll: true }); else editable.blur(); } catch {}
+				}
 				return;
 			}
 			draftEscSignature = null;
