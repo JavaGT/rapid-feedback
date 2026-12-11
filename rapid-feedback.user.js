@@ -296,6 +296,9 @@
 	// Card-list signature: if a save changed nothing the cards display, skip the
 	// DOM rebuild (cross-tab updates and large histories are the costly cases).
 	let panelListSig = null;
+	// Set by sort/filter: the next list render starts at the top instead of
+	// preserving scrollTop over reordered/filtered content (a visible jump).
+	let panelListScrollReset = false;
 	let panelSortNewest = false;
 	let panelCategoryFilter = null;
 	let fabEl = null;
@@ -1767,6 +1770,7 @@ ${COMMON_CSS}
 .rf-styles-grid input[type=range]{padding:0;accent-color:#258a55;height:16px}
 .rf-zoom-row{display:flex;gap:6px;align-items:center;margin-bottom:8px;font-size:11px}
 .rf-zoom-row button{padding:3px 8px;border:1px solid #d7dfe5;border-radius:6px;background:#fff;cursor:pointer;font-size:13px;color:#18212b}
+.rf-zoom-row button.rf-zoom-off{opacity:.35;cursor:default}
 .rf-zoom-tag{font-family:monospace;font-size:10px;color:#697783;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rf-sel{margin-bottom:8px}
 .rf-sel-head{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10px;color:#697783;margin-bottom:4px}
@@ -1776,7 +1780,8 @@ ${COMMON_CSS}
 .rf-sel-row:hover{background:#eefaf2}
 .rf-sel-row.primary{background:#f1fbf5}
 .rf-sel-row.missing{background:#fff5f5;color:#9b2c2c}
-.rf-sel-status,.rf-primary-hint{font-size:10px;color:#697783;margin:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rf-sel-status{font-size:10px;color:#697783;margin:3px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rf-primary-hint{font-size:10px;color:#697783;margin:3px 0}
 .rf-sel-name{flex:1;min-width:0;font-family:monospace;font-size:10px;color:#18212b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rf-sel-act{border:none;background:0 0;color:#697783;cursor:pointer;font-size:11px;line-height:1;padding:2px 5px;border-radius:3px;flex-shrink:0}
 .rf-sel-act:hover{background:#e3e9ee;color:#18212b}
@@ -1920,6 +1925,13 @@ ${COMMON_CSS}
 		const point = topClientPoint(e);
 		lastPointer.x = point.x;
 		lastPointer.y = point.y;
+		// A mouse-only user has no chord to hold, so hovering the corner where
+		// the FAB lives is their reveal gesture; the grace timer (extended
+		// while hovered/focused) conceals it again after they move away.
+		if (!fabEl?.btn.classList.contains('rf-fab-on') && point.x >= innerWidth - 90 && point.y >= innerHeight - 90) {
+			revealFab();
+			scheduleConcealFab();
+		}
 	}, true);
 
 	function concealFab() {
@@ -1941,6 +1953,7 @@ ${COMMON_CSS}
 		fabGraceTimer = setTimeout(() => {
 			if (fabEl?.root.activeElement === fabEl.btn) { scheduleConcealFab(); return; }
 			if (fabHovered()) { scheduleConcealFab(); return; }
+			if (hasAnnotations()) return;
 			if (popoverEl || pickMode || (panelEl && panelEl.style.display !== 'none')) return;
 			concealFab();
 		}, FAB_GRACE_MS);
@@ -2161,6 +2174,23 @@ ${COMMON_CSS}
 	// When the viewport is narrower than the panel, `max < min`: return the
 	// smaller bound instead of placing the surface off-screen.
 	function clamp(v, min, max) { return max < min ? min : Math.min(max, Math.max(v, min)); }
+
+	// Keep Tab cycling inside an open surface. Without this, Tab from the last
+	// control falls into the host page and the controls visually above the
+	// comment box are reached only after travelling through the whole page.
+	// Mouse interaction is untouched: chord-clicking the page while the
+	// popover is open still works, this only wraps keyboard Tab at the ends.
+	function containTab(root, container) {
+		root.addEventListener('keydown', (e) => {
+			if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
+			const els = [...container.querySelectorAll('button, input, textarea, [tabindex]')]
+				.filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+			if (!els.length) return;
+			const active = root.activeElement;
+			if (!e.shiftKey && active === els[els.length - 1]) { e.preventDefault(); els[0].focus({ preventScroll: true }); }
+			else if (e.shiftKey && active === els[0]) { e.preventDefault(); els[els.length - 1].focus({ preventScroll: true }); }
+		});
+	}
 
 	// --- Show popover (shadow DOM, tabbed comment-first) ---
 	function showPopover(el, data, initial) {
@@ -2386,6 +2416,19 @@ ${COMMON_CSS}
 			(del || row.querySelector('.rf-sel-act'))?.focus({ preventScroll: true });
 		}
 
+		// Dim zoom directions that have nowhere to go (no parent/child/sibling),
+		// so a dead click reads as unavailable instead of broken. aria-disabled
+		// rather than disabled: disabling the focused button would drop focus.
+		function syncZoomButtons() {
+			const setOff = (btn, off) => { btn.classList.toggle('rf-zoom-off', off); btn.setAttribute('aria-disabled', String(off)); };
+			const doc = zoomTarget.ownerDocument || document;
+			const p = zoomTarget.parentElement;
+			setOff(upBtn, !p || p === doc.body || p === doc.documentElement);
+			setOff(downBtn, !zoomTarget.firstElementChild);
+			setOff(prevBtn, !zoomTarget.previousElementSibling);
+			setOff(nextBtn, !zoomTarget.nextElementSibling);
+		}
+
 		function renderMembers() {
 			const total = members.length + missingMembers.length;
 			selCount.textContent = 'Selection — ' + total + (total === 1 ? ' element' : ' elements');
@@ -2393,6 +2436,10 @@ ${COMMON_CSS}
 			// A one-row list is pure noise; the header already names that element.
 			selList.style.display = total > 1 ? 'block' : 'none';
 			zoomRow.style.display = total > 1 ? 'none' : 'flex';
+			// The primary explainer is only meaningful once a group exists; for a
+			// single element it is a clipped line of noise above the tabs.
+			primaryHint.style.display = total > 1 ? 'block' : 'none';
+			syncZoomButtons();
 			if (missingMembers.length) {
 				const status = document.createElement('div');
 				status.className = 'rf-sel-status';
@@ -2594,10 +2641,12 @@ ${COMMON_CSS}
 		for (const c of CATEGORIES) {
 			const btn = document.createElement('button');
 			btn.className = 'rf-cat-btn' + (c.id === selCat ? ' active' : '');
+			btn.setAttribute('aria-pressed', String(c.id === selCat));
 			btn.textContent = c.label;
 			btn.addEventListener('click', () => {
-				catBar.querySelectorAll('.rf-cat-btn').forEach(b => b.classList.remove('active'));
+				catBar.querySelectorAll('.rf-cat-btn').forEach(b => { b.classList.remove('active'); b.setAttribute('aria-pressed', 'false'); });
 				btn.classList.add('active');
+				btn.setAttribute('aria-pressed', 'true');
 				selCat = c.id;
 			});
 			catBar.appendChild(btn);
@@ -2657,6 +2706,9 @@ ${COMMON_CSS}
 			destTag.textContent = '';
 			destClear.style.display = 'none';
 			destBtn.textContent = 'Pick destination';
+			// Hiding the focused × would drop focus to <body>; park it on the
+			// destination button that now describes the cleared state.
+			destBtn.focus({ preventScroll: true });
 		});
 		// Everything the popover would lose by closing for a pick mode. Reopening
 		// against the zoomed element means retargeting isn't lost either.
@@ -2693,16 +2745,19 @@ ${COMMON_CSS}
 		stylesBody.style.display = 'none';
 		const stylesGrid = document.createElement('div');
 		stylesGrid.className = 'rf-styles-grid';
-		for (const ap of ADJUSTABLE_PROPS) {
-			const label = document.createElement('label');
-			label.textContent = ap.label;
-			stylesGrid.appendChild(label);
-		}
+		// One cell per property — label directly above its input, so the 2-column
+		// grid pairs them visually. Appending every label first and every input
+		// second would lay out two separate blocks and mislabel every row.
 		// Keep each input paired with its property so seeding and resetting can't
 		// drift out of alignment.
 		const styleInputs = new Map();
 		for (const ap of ADJUSTABLE_PROPS) {
+			const cell = document.createElement('div');
+			const label = document.createElement('label');
+			label.textContent = ap.label;
 			const inp = document.createElement('input');
+			inp.id = 'rf-style-' + ap.key;
+			label.htmlFor = inp.id;
 			if (ap.isRange) {
 				inp.type = 'range';
 				inp.min = ap.min;
@@ -2727,7 +2782,9 @@ ${COMMON_CSS}
 				});
 			}
 			styleInputs.set(ap, inp);
-			stylesGrid.appendChild(inp);
+			cell.appendChild(label);
+			cell.appendChild(inp);
+			stylesGrid.appendChild(cell);
 		}
 
 		// Seed inputs from the current element, preferring any pending edit.
@@ -2912,6 +2969,7 @@ ${COMMON_CSS}
 		ta.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.stopPropagation(); }, true);
 
 		root.appendChild(popover);
+		containTab(root, popover);
 
 		host.style.position = 'fixed';
 		placePopoverAt(host, getFixedRect(el), popover.offsetHeight || 480, true);
@@ -3088,7 +3146,7 @@ ${COMMON_CSS}
 			const editIdx = editRefAtHide ? annotations.findIndex(a => a === editRefAtHide || (editRefAtHide.id && a.id === editRefAtHide.id)) : -1;
 			const card = editIdx >= 0 ? panelListEl.querySelector('.rf-card[data-idx="' + editIdx + '"]') : null;
 			const target = card?.querySelector('.rf-btn-icon:not(.rf-btn-del):not(.rf-btn-revert)')
-				|| panelRoot?.querySelector('.rf-panel-header button');
+				|| panelRoot?.querySelector('.rf-panel-header [aria-label="Close feedback panel"]');
 			try { target?.focus({ preventScroll: true }); } catch {}
 		}
 		restoreFocusEl = null;
@@ -3125,6 +3183,9 @@ ${COMMON_CSS}
 	function beginPopoverDrag(e, host) {
 		if (e.button != null && e.button !== 0) return;
 		const startClient = topClientPoint(e);
+		// Pointerdown on the non-focusable handle drops focus out of the
+		// comment box; remember it so pointerup can hand it back.
+		const activeAtDrag = host.shadowRoot?.activeElement || null;
 		let base = popoverOffset || currentAutoPosition(host);
 		let moved = false;
 		const move = (ev) => {
@@ -3150,6 +3211,7 @@ ${COMMON_CSS}
 			drag = null;
 			host.style.userSelect = '';
 			document.documentElement.classList.remove('rf-dragging');
+			if (activeAtDrag?.isConnected && popoverEl === host) { try { activeAtDrag.focus({ preventScroll: true }); } catch {} }
 			anchor?.wake?.();
 			if (moved) savePopoverOffset();
 		};
@@ -3246,6 +3308,7 @@ ${COMMON_CSS}
 		const sortBtn = toolbarBtn(panelSortNewest ? 'Newest first' : 'Oldest first', () => {
 			panelSortNewest = !panelSortNewest;
 			sortBtn.textContent = panelSortNewest ? 'Newest first' : 'Oldest first';
+			panelListScrollReset = true;
 			renderPanelList();
 		});
 		sortBtn.title = 'Change the order of saved feedback';
@@ -3254,6 +3317,7 @@ ${COMMON_CSS}
 			const ids = [null, ...CATEGORIES.map(c => c.id)];
 			panelCategoryFilter = ids[(ids.indexOf(panelCategoryFilter) + 1) % ids.length];
 			filterBtn.textContent = 'Filter: ' + (CATEGORIES.find(c => c.id === panelCategoryFilter)?.label || 'All');
+			panelListScrollReset = true;
 			renderPanelList();
 		});
 		filterBtn.title = 'Show only one category';
@@ -3327,16 +3391,33 @@ ${COMMON_CSS}
 			const cel = card?.querySelector('.rf-comment');
 			if (!cel) return;
 			let saved = false;
-			const saveInline = () => {
-				if (saved) return;
-				saved = true;
-				// Leave edit mode explicitly: the panel-list signature optimization
-				// may legitimately skip a rebuild when the text did not change.
+			let cancelled = false;
+			const originalText = cel.textContent;
+			const leaveEditMode = () => {
 				cel.removeAttribute('contenteditable');
 				cel.style.background = '';
 				cel.style.borderLeftColor = '';
 				editBtn.textContent = '\u270E';
+				if (inlineEditCanceller === cancelInline) inlineEditCanceller = null;
+			};
+			const saveInline = () => {
+				if (saved || cancelled) return;
+				saved = true;
+				// Leave edit mode explicitly: the panel-list signature optimization
+				// may legitimately skip a rebuild when the text did not change.
+				leaveEditMode();
 				editAnnotationById(a.id, row => { row.comment = cel.textContent.trim(); }, 'Comment saved');
+			};
+			// Escape means cancel here too, not save-and-close: restore the text
+			// as it was, exit edit mode, and hand focus to the Edit button. The
+			// global Escape handler invokes this because it runs (capture, at
+			// the window) before this editor's own keydown ever sees the key.
+			const cancelInline = () => {
+				if (saved || cancelled) return;
+				cancelled = true;
+				cel.textContent = originalText;
+				leaveEditMode();
+				editBtn.focus({ preventScroll: true });
 			};
 			if (cel.getAttribute('contenteditable') === 'true') { saveInline(); return; }
 			cel.setAttribute('contenteditable', 'true');
@@ -3345,9 +3426,11 @@ ${COMMON_CSS}
 			editBtn.textContent = '✓';
 			// The inline editor is reachable from any page, so it needs the same
 			// commit affordances as the popover: click ✓, Ctrl/Cmd+Enter, or blur.
+			inlineEditCanceller = cancelInline;
 			cel.addEventListener('blur', () => setTimeout(saveInline, 0), { once: true });
 			cel.addEventListener('keydown', (e) => {
 				if (IS_SAVE_KEY(e)) { e.preventDefault(); e.stopPropagation(); saveInline(); }
+				if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelInline(); }
 			});
 			cel.focus({ preventScroll: true });
 		}
@@ -3397,10 +3480,12 @@ ${COMMON_CSS}
 		for (const c of CATEGORIES) {
 			const btn = document.createElement('button');
 			btn.className = 'rf-cat-btn' + (c.id === activeCategory ? ' active' : '');
+			btn.setAttribute('aria-pressed', String(c.id === activeCategory));
 			btn.textContent = c.label;
 			btn.addEventListener('click', () => {
-				ftCatBar.querySelectorAll('.rf-cat-btn').forEach(b => b.classList.remove('active'));
+				ftCatBar.querySelectorAll('.rf-cat-btn').forEach(b => { b.classList.remove('active'); b.setAttribute('aria-pressed', 'false'); });
 				btn.classList.add('active');
+				btn.setAttribute('aria-pressed', 'true');
 				activeCategory = c.id;
 			});
 			ftCatBar.appendChild(btn);
@@ -3408,7 +3493,7 @@ ${COMMON_CSS}
 		const genTa = document.createElement('textarea');
 		genTa.className = 'rf-popover-ta';
 		genTa.style.cssText = 'min-height:44px;margin-bottom:6px';
-		genTa.placeholder = 'Quick feedback...';
+		genTa.placeholder = 'Quick feedback\u2026 Ctrl+Enter sends';
 		const genBtn = document.createElement('button');
 		genBtn.className = 'rf-btn';
 		genBtn.textContent = 'Send';
@@ -3435,6 +3520,7 @@ ${COMMON_CSS}
 		panel.appendChild(list);
 		panel.appendChild(footer);
 		root.appendChild(panel);
+		containTab(root, panel);
 	}
 
 	// Rebuilds only the annotation cards. The panel chrome (header, toolbar,
@@ -3446,7 +3532,8 @@ ${COMMON_CSS}
 		renderingPanel = true;
 		try {
 		const list = panelListEl;
-		const keepScroll = list.scrollTop;
+		const keepScroll = panelListScrollReset ? 0 : list.scrollTop;
+		panelListScrollReset = false;
 		// Flush an in-flight inline edit before its node is discarded, otherwise
 		// a save triggered by an unrelated action silently loses the keystrokes.
 		for (const cel of [...list.querySelectorAll('.rf-comment[contenteditable="true"]')]) {
@@ -3463,7 +3550,7 @@ ${COMMON_CSS}
 		const restoreListFocus = () => {
 			if (!focusRestore) return;
 			const cards = [...list.querySelectorAll('.rf-card')];
-			if (!cards.length) { panelRoot?.querySelector('.rf-panel-header button')?.focus({ preventScroll: true }); return; }
+			if (!cards.length) { panelRoot?.querySelector('.rf-panel-header [aria-label="Close feedback panel"]')?.focus({ preventScroll: true }); return; }
 			let card = null;
 			if (focusRestore.annId) {
 				const idx = annotations.findIndex(a => a.id === focusRestore.annId);
@@ -3507,7 +3594,9 @@ ${COMMON_CSS}
 			rows.push({ a, i });
 		}
 		if (panelSortNewest) rows.reverse();
-		panelCountEl && (panelCountEl.textContent = String(rows.length));
+		// Header count is the total, not the filtered rows, so filtering never
+		// looks like annotations were deleted.
+		panelCountEl && (panelCountEl.textContent = String(annotations.length));
 		if (!rows.length) {
 			const empty = document.createElement('div');
 			empty.className = 'rf-empty';
@@ -3608,6 +3697,9 @@ ${COMMON_CSS}
 	}
 
 	let panelReturnFocus = null;
+	// Cancels the in-flight panel inline comment edit (Escape semantics live in
+	// the global handler below, which sees the key before the editor does).
+	let inlineEditCanceller = null;
 	function openPanel() {
 		ensurePanelShell();
 		raiseChrome(panelEl);
@@ -3615,7 +3707,7 @@ ${COMMON_CSS}
 		renderPanelList();
 		syncFabPresentation();
 		panelReturnFocus = document.activeElement?.nodeType === 1 ? document.activeElement : null;
-		if (!popoverEl) panelRoot?.querySelector('.rf-panel-header button')?.focus({ preventScroll: true });
+		if (!popoverEl) panelRoot?.querySelector('.rf-panel-header [aria-label="Close feedback panel"]')?.focus({ preventScroll: true });
 	}
 
 	function closePanel() {
@@ -4329,6 +4421,10 @@ ${COMMON_CSS}
 				return;
 			}
 			draftEscSignature = null;
+			// An inline panel edit owns Escape next: cancel the edit, keep the
+			// panel open. Without this the key falls through to closePanel and
+			// the blur flush silently saves the very edit being cancelled.
+			if (inlineEditCanceller && editable && panelRoot?.contains(editable)) { killEvent(e); inlineEditCanceller(); return; }
 			if (popoverEl) { killEvent(e); cancelPopover(); return; }
 			if (panelEl && panelEl.style.display !== 'none') { killEvent(e); closePanel(); return; }
 		}
