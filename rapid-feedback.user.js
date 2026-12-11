@@ -1861,6 +1861,7 @@
 .rf-btn.rf-btn-armed,.rf-btn-icon.rf-btn-armed{border-color:#c0392b;background:#fdecea;color:#992b1f;font-weight:600}
 :focus-visible{outline:2px solid #1f7a4a;outline-offset:2px}
 @media (forced-colors: active){:focus-visible{outline-color:Highlight}.rf-btn-armed{border-color:Highlight}}
+@media (pointer: coarse){textarea.rf-popover-ta,.rf-styles-grid input,input{font-size:16px}}
 `;
 	function popoverStyles() {
 		return `
@@ -1946,7 +1947,7 @@ ${COMMON_CSS}
 		const isSuccess = kind === 'success';
 		const { host, root } = createShadowRoot({ transient: true });
 		host.setAttribute('data-rf-toast', '');
-		host.style.cssText = `all:initial;position:fixed;bottom:80px;left:50%;transform:translateX(-50%);z-index:${Z.overlay};pointer-events:none`;
+		host.style.cssText = `all:initial;position:fixed;bottom:calc(80px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:${Z.overlay};pointer-events:none`;
 		hardenHost(host);
 		const el = document.createElement('div');
 		const bg = isError ? '#b3261e' : isSuccess ? '#1f7a4a' : '#18212b';
@@ -1962,13 +1963,14 @@ ${COMMON_CSS}
 		const entry = { host };
 		liveToasts.push(entry);
 		const layoutToasts = () => liveToasts.forEach((e, i) => {
-			e.host.style.bottom = (80 + i * 44) + 'px';
+			e.host.style.bottom = `calc(${80 + i * 44}px + env(safe-area-inset-bottom))`;
 		});
 		layoutToasts();
 		setTimeout(() => {
 			const at = liveToasts.indexOf(entry);
 			if (at >= 0) liveToasts.splice(at, 1);
 			host.remove();
+			chromeHosts.delete(host);
 			layoutToasts();
 		}, isError ? 4000 : 2000);
 	}
@@ -1984,7 +1986,7 @@ ${COMMON_CSS}
 		if (panelOpen && innerWidth <= PANEL_W + 64) {
 			fabEl.btn.classList.remove('rf-fab-on');
 			fabEl.btn.tabIndex = -1;
-			fabEl.host.style.right = '20px';
+			fabEl.host.style.right = 'calc(20px + env(safe-area-inset-right))';
 			// Keep the (hidden) label truthful while concealed: it describes the
 			// action available the moment the panel closes and the FAB returns.
 			fabEl.btn.textContent = '\u2715';
@@ -1992,23 +1994,32 @@ ${COMMON_CSS}
 			fabEl.btn.title = 'Close feedback panel';
 			return;
 		}
+		// Wide branch self-heals a narrow concealment left behind by sync calls
+		// that were not reveal paths (e.g. closePanel's sync after the panel
+		// closes): a revealed FAB comes back, a concealed-by-grace one does not
+		// (concealFab clears fabRevealed).
+		if (fabRevealed && !fabEl.btn.classList.contains('rf-fab-on')) {
+			fabEl.btn.classList.add('rf-fab-on');
+			fabEl.btn.tabIndex = 0;
+		}
 		const icon = popoverEl ? '\u21ba' : panelOpen ? '\u2715' : '\u270f';
 		const label = popoverEl ? 'Return popover to target' : panelOpen ? 'Close feedback panel' : 'Open feedback panel';
 		fabEl.btn.textContent = icon;
 		fabEl.btn.setAttribute('aria-label', label);
 		fabEl.btn.title = label;
 		// Clear the open panel rather than sitting on top of its footer.
-		fabEl.host.style.right = panelOpen ? 'calc(min(380px, 100vw) + 20px)' : '20px';
+		fabEl.host.style.right = panelOpen ? 'calc(min(380px, 100vw) + 20px + env(safe-area-inset-right))' : 'calc(20px + env(safe-area-inset-right))';
 	}
 
 	function createFab() {
 		// A hydration wipe or a page script can remove the host; rebuild instead
 		// of returning forever after with a stale reference.
-		if (fabEl?.isConnected) return;
+		if (fabEl?.host?.isConnected) return;
+		if (fabEl?.host) chromeHosts.delete(fabEl.host);
 		const { host, root } = createShadowRoot();
 		// The host must not take hits itself: `all:initial` resets pointer-events to
 		// auto, which would leave an invisible box parked in the corner.
-		host.style.cssText = `all:initial;position:fixed;bottom:20px;right:20px;z-index:${Z.fab};pointer-events:none`;
+		host.style.cssText = `all:initial;position:fixed;bottom:calc(20px + env(safe-area-inset-bottom));right:calc(20px + env(safe-area-inset-right));z-index:${Z.fab};pointer-events:none`;
 		hardenHost(host);
 		root.appendChild(shadowStyle());
 		const s = document.createElement('style');
@@ -2048,6 +2059,12 @@ ${COMMON_CSS}
 		fabEl.btn.classList.add('rf-fab-on');
 		fabEl.btn.tabIndex = 0;
 		syncFabPresentation(); // re-conceal immediately if the panel is open
+		// Arm the conceal grace on EVERY reveal path (corner hover, chord,
+		// close-fallbacks, resize restore) — several paths previously revealed
+		// without arming, parking the FAB revealed indefinitely over the
+		// host page's corner. The timer's guards (focused/hovered/panel/
+		// popover/annotations) keep it up while it is actually in use.
+		scheduleConcealFab();
 	}
 
 	// Crossing the narrow breakpoint while the panel is open must re-run the
@@ -3383,7 +3400,7 @@ ${COMMON_CSS}
 		popoverDraftGuard = null;
 		activeEditRef = null;
 		draftEscSignature = null;
-		if (popoverEl) { popoverEl.remove(); popoverEl = null; popoverRoot = null; }
+		if (popoverEl) { chromeHosts.delete(popoverEl); popoverEl.remove(); popoverEl = null; popoverRoot = null; }
 		styleTargets = [];
 		hideOutline();
 		clearSelectionMarkers();
@@ -4176,7 +4193,7 @@ ${COMMON_CSS}
 		hidePickBanner();
 		const spec = PICK_MODES[kind];
 		const { host, root } = createShadowRoot({ transient: true });
-		host.style.cssText = `all:initial;position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:${Z.overlay};pointer-events:none`;
+		host.style.cssText = `all:initial;position:fixed;top:calc(12px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:${Z.overlay};pointer-events:none`;
 		hardenHost(host);
 		root.appendChild(shadowStyle());
 		const s = document.createElement('style');
@@ -4214,7 +4231,7 @@ ${COMMON_CSS}
 	}
 
 	function hidePickBanner() {
-		if (pickBannerEl) { pickBannerEl.remove(); pickBannerEl = null; }
+		if (pickBannerEl) { chromeHosts.delete(pickBannerEl); pickBannerEl.remove(); pickBannerEl = null; }
 	}
 
 	// One hit-test policy for chord and pick modes. The options preserve the
@@ -4886,6 +4903,10 @@ ${COMMON_CSS}
 				// the browser's synthetic click goes to the layer under the finger.
 				suppressClick = { el: held.el, x: held.x, y: held.y, until: performance.now() + 600 };
 				showPopover(el, capturableEl(el).data);
+				// Touch entry point: reveal the FAB behind the editor so a
+				// touch-first session discovers the panel path (corner hover and
+				// chord do not exist on touch-only devices).
+				revealFab();
 			}
 		}, 550);
 	}, { passive: true });
