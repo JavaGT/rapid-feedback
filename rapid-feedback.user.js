@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.31
+// @version      5.32
+// @note         v5.32: four-agent UX loop (opening run plus SubQ, Seaglass and Crux passes with a SubQ backfill): Tab cycles inside the editor and panel with declared modality and named controls; Escape layers inline edit, then popover, then panel quick draft; failed saves roll back transactionally instead of leaving phantom cards; Styles labels sit with their inputs; the pick banner cancels on click; a revived lost popover describes its surviving element; narrow-screen panel close returns focus to the revealed FAB
 // @note         v5.31: the popover no longer jumps or loses focus mid-edit — it re-places when its own height changes (Styles tab, Select similar, member edits) instead of spilling off-screen, keeps its chosen side while live style tweaks resize the target instead of teleporting across it, and keyboard focus survives member/card deletions, panel-origin saves, and the first Escape (focus is parked, never dropped on <body>)
 // @note         v5.30: a press in the feedback window is absorbed for plain-div modals too (Scope's intake surface closed when the editor was clicked): the press is presented as inside the host surface — top-layer dialog, plain modal, or role=dialog box — by composed path and by target, on pointer and mouse events alike; genuine clicks away still dismiss
 // @note         v5.29: a press in the feedback editor is no longer read as a backdrop press by ui-sdk-style surfaces (Command palette), which used to dismiss them; genuine clicks away still do
