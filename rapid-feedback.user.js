@@ -1972,7 +1972,7 @@ ${COMMON_CSS}
 			host.remove();
 			chromeHosts.delete(host);
 			layoutToasts();
-		}, isError ? 4000 : 2000);
+		}, isError ? 6000 : 2000);
 	}
 
 	// --- FAB (shadow DOM) ---
@@ -3231,7 +3231,7 @@ ${COMMON_CSS}
 			// Identity guard: if this popover was replaced during the await, a
 			// late success must not hide the newer draft.
 			if (ok && popoverEl === hostAtCut) hidePopover();
-			else if (!ok) showToast('Copy failed — draft kept');
+			else if (!ok) showToast('Copy failed — draft kept', 'error');
 		});
 		const submitBtn = document.createElement('button');
 		submitBtn.className = 'rf-btn rf-btn-primary';
@@ -3624,13 +3624,13 @@ ${COMMON_CSS}
 		}
 		const copyBtn = toolbarBtn('Copy', async () => {
 			if (!annotations.length) { showToast('Nothing to export'); return; }
-			if (!(await copyText(toMarkdown(annotations)))) showToast('Copy failed \u2014 nothing was copied');
+			if (!(await copyText(toMarkdown(annotations)))) showToast('Copy failed \u2014 nothing was copied', 'error');
 		});
 		copyBtn.title = 'Copy feedback as Markdown';
 		toolbar.appendChild(copyBtn);
 		const jsonBtn = toolbarBtn('JSON', async () => {
 			if (!annotations.length) { showToast('Nothing to export'); return; }
-			if (!(await copyText(JSON.stringify(toFeedbackJSON(annotations))))) showToast('Copy failed \u2014 nothing was copied');
+			if (!(await copyText(JSON.stringify(toFeedbackJSON(annotations))))) showToast('Copy failed \u2014 nothing was copied', 'error');
 		});
 		jsonBtn.title = 'Copy feedback as JSON';
 		toolbar.appendChild(jsonBtn);
@@ -3676,7 +3676,7 @@ ${COMMON_CSS}
 			const cut = annotations.slice();
 			const cutSnapshot = new Map(cut.map(a => [a.id, a.ts]));
 			const ok = await copyText(toMarkdown(cut));
-			if (!ok) { showToast('Copy failed — nothing cut'); return; }
+			if (!ok) { showToast('Copy failed — nothing cut', 'error'); return; }
 			persist(() => {
 				// Version guard: a record edited while the copy was in flight has a
 				// newer ts than the exported snapshot — it was not what got copied,
