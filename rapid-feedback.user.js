@@ -3266,6 +3266,14 @@ ${COMMON_CSS}
 			const target = card?.querySelector('.rf-btn-icon:not(.rf-btn-del):not(.rf-btn-revert)')
 				|| panelRoot?.querySelector('.rf-panel-header [aria-label="Close feedback panel"]');
 			try { target?.focus({ preventScroll: true }); } catch {}
+		} else if (fabEl) {
+			// No predecessor at all (chord click on a non-focusable element):
+			// mirror closePanel's fallback so focus lands on the FAB instead of
+			// <body>. Reveal first in case it was concealed, and let the grace
+			// timer take it away again once focus moves on.
+			revealFab();
+			scheduleConcealFab();
+			try { fabEl.btn.focus({ preventScroll: true }); } catch {}
 		}
 		restoreFocusEl = null;
 		syncFabPresentation();
