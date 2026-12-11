@@ -1940,13 +1940,30 @@ ${COMMON_CSS}
 		syncFabPresentation();
 	}
 
+	// Whether the FAB is in its revealed state, independent of the narrow-panel
+	// concealment below: resizing back across the breakpoint restores it.
+	let fabRevealed = false;
 	function revealFab() {
 		if (!fabEl) createFab();
+		fabRevealed = true;
 		clearTimeout(fabGraceTimer);
 		fabEl.btn.classList.add('rf-fab-on');
 		fabEl.btn.tabIndex = 0;
 		syncFabPresentation(); // re-conceal immediately if the panel is open
 	}
+
+	// Crossing the narrow breakpoint while the panel is open must re-run the
+	// FAB presentation: shrink conceals it (no off-screen tabbable control),
+	// grow-back restores the revealed state it had before the shrink. This
+	// listens on the WINDOW directly: resize targets the window and never
+	// reaches the document-level listeners addFeedbackListener manages.
+	const onFabResize = () => {
+		if (!fabEl) return;
+		const panelOpenNow = panelEl && panelEl.style.display !== 'none';
+		if (panelOpenNow && innerWidth <= PANEL_W + 64) syncFabPresentation();
+		else if (fabRevealed && !fabEl.btn.classList.contains('rf-fab-on')) revealFab();
+	};
+	addEventListener('resize', onFabResize, { passive: true });
 
 	addFeedbackListener('mousemove', (e) => {
 		const point = topClientPoint(e);
@@ -1962,6 +1979,7 @@ ${COMMON_CSS}
 	}, true);
 
 	function concealFab() {
+		fabRevealed = false;
 		if (!fabEl) return;
 		fabEl.btn.classList.remove('rf-fab-on');
 		fabEl.btn.tabIndex = -1;
