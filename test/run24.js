@@ -2,8 +2,8 @@
 // a lost popover revived by chord re-seats its header on a surviving element
 // (and shows honest none-found state while lost), the help toast no longer
 // repeats "click", and clicking the pick banner cancels the pick instead of
-// picking whatever sits underneath it. The quota double-toast (storage-full
-// cause + not-saved action) is kept deliberately: two different facts.
+// picking whatever sits underneath it. (The quota double-toast SubQ noted is
+// collapsed to one composed message in the Crux round-A fix; see run27.)
 const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone, waitFor } = require('./common');
 
 const delay = (ms) => new Promise(r => setTimeout(r, ms));

@@ -1549,7 +1549,7 @@
 
 	// Returns whether the write actually reached storage; callers must not
 	// announce "Saved" or close a draft on failure.
-	function save() {
+	function save(quietFail) {
 		if (storageUnavailable) {
 			if (!storageWarningShown) {
 				storageWarningShown = true;
@@ -1568,7 +1568,9 @@
 			}));
 			return true;
 		} catch {
-			showToast('Could not save \u2014 storage full', 'error');
+			// quietFail lets a caller that will compose its own failure message
+			// (popover Submit) avoid stacking a second generic toast on top.
+			if (!quietFail) showToast('Could not save \u2014 storage full', 'error');
 			return false;
 		}
 	}
@@ -1582,11 +1584,11 @@
 	// were never persisted. The rollback restores the same annotation objects
 	// (same identities, restored fields) so live references held by an open
 	// popover still resolve after a failed save.
-	function commit(mutator) {
+	function commit(mutator, opts) {
 		const snapshot = annotations.map(a => ({ ref: a, copy: { ...a } }));
 		const deletedSnapshot = new Set(deletedIds);
 		const result = mutator();
-		const ok = save();
+		const ok = save(opts?.quietFail);
 		if (!ok) {
 			annotations.length = 0;
 			for (const { ref, copy } of snapshot) {
@@ -1600,8 +1602,8 @@
 		return { ok, result };
 	}
 
-	function persist(fn, successMsg) {
-		const { ok } = commit(fn);
+	function persist(fn, successMsg, opts) {
+		const { ok } = commit(fn, opts);
 		if (ok && successMsg) showToast(successMsg);
 		return ok;
 	}
@@ -2981,8 +2983,8 @@ ${COMMON_CSS}
 				if (at >= 0) annotations[at] = replacement;
 				else if (previous) annotations[initial.editIndex] = replacement;
 				else annotations.push(replacement);
-			});
-			if (!saved) { showToast('Not saved — export before closing'); return; }
+			}, null, { quietFail: true });
+			if (!saved) { showToast('Not saved \u2014 storage full; export before closing', 'error'); return; }
 			keepStyles();
 			hidePopover();
 			showToast('Saved');
