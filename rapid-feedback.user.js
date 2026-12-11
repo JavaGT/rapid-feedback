@@ -2756,14 +2756,25 @@ ${COMMON_CSS}
 			members.map(m => m.isConnected ? describeElement(m) : null),
 			missingMembers.map(r => r.selector)
 		]);
-		popoverDraftGuard = () => ta.value !== openComment
-			|| selCat !== openCategory
-			|| JSON.stringify(adjustedStyles) !== openStyles
-			|| JSON.stringify(destData || null) !== openDest
-			|| members.length !== openMembers.length
-			|| members.some((m, i) => m !== openMembers[i])
-			|| missingMembers.length !== openMissing.length
-			|| missingMembers.some((r, i) => r !== openMissing[i]);
+		popoverDraftGuard = () => {
+			// Membership counts only changes the USER made. The page removing an
+			// element (partial/total loss re-sync) is not draft work: comparing
+			// against the opening snapshot naively would make a pristine lost
+			// popover demand two Escapes. Survivors keep their opening order;
+			// additions, user removals of still-connected members, and
+			// promotions (reorder) all count.
+			const openSurvivors = openMembers.filter(m => members.includes(m));
+			const membershipDirty = members.some(m => !openMembers.includes(m))
+				|| openMembers.some(m => m.isConnected && !members.includes(m))
+				|| members.some((m, i) => m !== openSurvivors[i]);
+			return ta.value !== openComment
+				|| selCat !== openCategory
+				|| JSON.stringify(adjustedStyles) !== openStyles
+				|| JSON.stringify(destData || null) !== openDest
+				|| membershipDirty
+				|| missingMembers.length !== openMissing.length
+				|| missingMembers.some((r, i) => r !== openMissing[i]);
+		};
 		draftEscSignature = null;
 		activeEditRef = initial?.editRef || null;
 
@@ -3523,7 +3534,11 @@ ${COMMON_CSS}
 				// (focus already moved on purpose) keep their new focus.
 				const hadFocus = panelRoot?.activeElement === cel;
 				leaveEditMode();
-				editAnnotationById(a.id, row => { row.comment = cel.textContent.trim(); }, 'Comment saved');
+				const ok = editAnnotationById(a.id, row => { row.comment = cel.textContent.trim(); }, 'Comment saved');
+				// On write failure the commit rolled the record back, but this DOM
+				// node still shows the unsaved text (the list signature matches
+				// again, so no rebuild overwrites it). Put the saved text back.
+				if (!ok) cel.textContent = originalText;
 				if (hadFocus) {
 					const freshBtn = listEl.querySelector('.rf-card[data-idx="' + idx + '"] .rf-btn-icon:not(.rf-btn-del):not(.rf-btn-revert)');
 					(freshBtn || editBtn).focus({ preventScroll: true });
