@@ -97,8 +97,8 @@ module.exports = async function run20() {
 		await page.keyboard.press('Tab');
 		await delay(120);
 		let active = await popActiveP();
-		check('Tab from Submit wraps to the first popover control instead of the page',
-			active && active.text.includes('Select similar'), JSON.stringify(active));
+		check('Tab from Submit wraps to the first popover control (drag handle) instead of the page',
+			active && (active.cls || '').includes('rf-drag-handle'), JSON.stringify(active));
 		await page.keyboard.down('Shift'); await page.keyboard.press('Tab'); await page.keyboard.up('Shift');
 		await delay(120);
 		active = await popActiveP();
