@@ -3424,10 +3424,17 @@ ${COMMON_CSS}
 			const saveInline = () => {
 				if (saved || cancelled) return;
 				saved = true;
-				// Leave edit mode explicitly: the panel-list signature optimization
-				// may legitimately skip a rebuild when the text did not change.
+				// Ctrl+Enter saves from inside the editor: removing contenteditable
+				// drops focus to <body> before the list rebuild can snapshot it,
+				// so hand focus to the rebuilt Edit button explicitly. Blur saves
+				// (focus already moved on purpose) keep their new focus.
+				const hadFocus = panelRoot?.activeElement === cel;
 				leaveEditMode();
 				editAnnotationById(a.id, row => { row.comment = cel.textContent.trim(); }, 'Comment saved');
+				if (hadFocus) {
+					const freshBtn = listEl.querySelector('.rf-card[data-idx="' + idx + '"] .rf-btn-icon:not(.rf-btn-del):not(.rf-btn-revert)');
+					(freshBtn || editBtn).focus({ preventScroll: true });
+				}
 			};
 			// Escape means cancel here too, not save-and-close: restore the text
 			// as it was, exit edit mode, and hand focus to the Edit button. The
@@ -4392,7 +4399,7 @@ ${COMMON_CSS}
 	}, CAPTURE);
 
 	let chordWasActive = false;
-	let lastChordRelease = 0;
+	let lastChordRelease = -Infinity;
 	const DOUBLE_TAP_MS = 300;
 
 	addFeedbackListener('keydown', (e) => {
@@ -4420,6 +4427,11 @@ ${COMMON_CSS}
 			// work: clicking a category chip or style button moves focus off the
 			// textarea, and that must not turn Escape into a discard shortcut.
 			const editable = eventFromEditable(e);
+			// An inline panel edit owns Escape first: cancel the edit, keep the
+			// panel open. This must precede every branch below \u2014 each of them
+			// blurs the editor, and the blur flush would silently save the very
+			// edit being cancelled.
+			if (inlineEditCanceller && editable && panelRoot?.contains(editable)) { killEvent(e); inlineEditCanceller(); return; }
 			if (draftDirty()) {
 				killEvent(e);
 				const sig = draftFingerprint();
@@ -4438,7 +4450,11 @@ ${COMMON_CSS}
 				}
 				return;
 			}
-			if (panelQuickDirty()) {
+			// The quick draft only owns Escape when the popover does not: with a
+			// popover open, Escape from inside it (or from nowhere) addresses
+			// the popover first; Escape from the panel itself still parks here.
+			const inPopover = !!(popoverEl && editable && popoverRoot?.contains(editable));
+			if (panelQuickDirty() && !inPopover && !(popoverEl && !editable)) {
 				killEvent(e);
 				if (draftEscSignature === 'panel') { draftEscSignature = null; closePanel(); return; }
 				draftEscSignature = 'panel';
@@ -4449,10 +4465,6 @@ ${COMMON_CSS}
 				return;
 			}
 			draftEscSignature = null;
-			// An inline panel edit owns Escape next: cancel the edit, keep the
-			// panel open. Without this the key falls through to closePanel and
-			// the blur flush silently saves the very edit being cancelled.
-			if (inlineEditCanceller && editable && panelRoot?.contains(editable)) { killEvent(e); inlineEditCanceller(); return; }
 			if (popoverEl) { killEvent(e); cancelPopover(); return; }
 			if (panelEl && panelEl.style.display !== 'none') { killEvent(e); closePanel(); return; }
 		}
@@ -4480,7 +4492,7 @@ ${COMMON_CSS}
 			}
 			const now = performance.now();
 			if (now - lastChordRelease < DOUBLE_TAP_MS) {
-				lastChordRelease = 0;
+				lastChordRelease = -Infinity;
 				if (panelEl && panelEl.style.display !== 'none') closePanel();
 				else openPanel();
 				return;
