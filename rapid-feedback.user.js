@@ -1434,10 +1434,9 @@
 			let ok = false;
 			try { ok = document.execCommand('copy') === true; } catch {}
 			ta.remove();
-			showToast(ok ? 'Copied' : 'Copy failed — nothing was cut');
+			if (ok) showToast('Copied');
 			return ok;
 		} catch {
-			showToast('Copy failed — nothing was cut');
 			return false;
 		}
 	}
@@ -1573,9 +1572,26 @@
 	// One commit authority: every mutation is applied, written, and published to
 	// the panel from here. `persist` is the same path plus an optional *earned*
 	// success toast, so no caller can announce success after a failed write.
+	// Transactional: when the write fails, the in-memory mutation rolls back
+	// too. Without this, a failed delete resurrects on reload while looking
+	// deleted for the session, and failed sends leave phantom cards that
+	// were never persisted. The rollback restores the same annotation objects
+	// (same identities, restored fields) so live references held by an open
+	// popover still resolve after a failed save.
 	function commit(mutator) {
+		const snapshot = annotations.map(a => ({ ref: a, copy: { ...a } }));
+		const deletedSnapshot = new Set(deletedIds);
 		const result = mutator();
 		const ok = save();
+		if (!ok) {
+			annotations.length = 0;
+			for (const { ref, copy } of snapshot) {
+				for (const k of Object.keys(ref)) if (!(k in copy)) delete ref[k];
+				Object.assign(ref, copy);
+				annotations.push(ref);
+			}
+			deletedIds = deletedSnapshot;
+		}
 		if (panelRoot) renderPanel();
 		return { ok, result };
 	}
@@ -1865,6 +1881,11 @@ ${COMMON_CSS}
 			fabEl.btn.classList.remove('rf-fab-on');
 			fabEl.btn.tabIndex = -1;
 			fabEl.host.style.right = '20px';
+			// Keep the (hidden) label truthful while concealed: it describes the
+			// action available the moment the panel closes and the FAB returns.
+			fabEl.btn.textContent = '\u2715';
+			fabEl.btn.setAttribute('aria-label', 'Close feedback panel');
+			fabEl.btn.title = 'Close feedback panel';
 			return;
 		}
 		const icon = popoverEl ? '\u21ba' : panelOpen ? '\u2715' : '\u270f';
@@ -3320,10 +3341,16 @@ ${COMMON_CSS}
 			b.addEventListener('click', fn);
 			return b;
 		}
-		const copyBtn = toolbarBtn('Copy', () => { if (annotations.length) copyText(toMarkdown(annotations)); else showToast('Nothing to export'); });
+		const copyBtn = toolbarBtn('Copy', async () => {
+			if (!annotations.length) { showToast('Nothing to export'); return; }
+			if (!(await copyText(toMarkdown(annotations)))) showToast('Copy failed \u2014 nothing was copied');
+		});
 		copyBtn.title = 'Copy feedback as Markdown';
 		toolbar.appendChild(copyBtn);
-		const jsonBtn = toolbarBtn('JSON', () => { if (annotations.length) copyText(JSON.stringify(toFeedbackJSON(annotations))); else showToast('Nothing to export'); });
+		const jsonBtn = toolbarBtn('JSON', async () => {
+			if (!annotations.length) { showToast('Nothing to export'); return; }
+			if (!(await copyText(JSON.stringify(toFeedbackJSON(annotations))))) showToast('Copy failed \u2014 nothing was copied');
+		});
 		jsonBtn.title = 'Copy feedback as JSON';
 		toolbar.appendChild(jsonBtn);
 		const sortBtn = toolbarBtn(panelSortNewest ? 'Newest first' : 'Oldest first', () => {
@@ -3735,8 +3762,11 @@ ${COMMON_CSS}
 		raiseChrome(panelEl);
 		panelEl.style.setProperty('display', 'block', 'important');
 		renderPanelList();
-		syncFabPresentation();
+		// Record the return target BEFORE syncFabPresentation: at narrow widths
+		// that sync conceals the (focused) FAB, and hiding the focused element
+		// drops focus to <body> before it could be recorded.
 		panelReturnFocus = document.activeElement === panelEl ? null : returnFocusTarget();
+		syncFabPresentation();
 		if (!popoverEl) panelRoot?.querySelector('.rf-panel-header [aria-label="Close feedback panel"]')?.focus({ preventScroll: true });
 	}
 
@@ -3745,6 +3775,10 @@ ${COMMON_CSS}
 		syncFabPresentation();
 		const returnTarget = panelReturnFocus && panelReturnFocus !== document.body && panelReturnFocus.isConnected ? panelReturnFocus : null;
 		if (returnTarget) {
+			// Narrow-viewport FAB return target is concealed while the panel is
+			// open; reveal it first or focus() silently no-ops and focus drops
+			// to <body> with no tabbable way back in.
+			if (returnTarget === fabEl?.btn && !fabEl.btn.classList.contains('rf-fab-on')) revealFab();
 			try { returnTarget.focus({ preventScroll: true }); } catch {}
 		} else if (fabEl?.btn.classList.contains('rf-fab-on')) {
 			// Opened with no focusable predecessor (e.g. chord double-tap): land
