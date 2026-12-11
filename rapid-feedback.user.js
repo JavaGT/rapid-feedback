@@ -1995,6 +1995,10 @@ ${COMMON_CSS}
 		const on = chordWasActive || !!pickMode;
 		for (const host of chromeHosts) {
 			if (!host.isConnected) continue;
+			// The pick banner is the one surface that stays clickable mid-pick:
+			// clicking it cancels the pick (see showPickBanner), so it must not
+			// become click-through or swallow-to-the-element-underneath.
+			if (host === pickBannerEl) continue;
 			host.toggleAttribute(RF_PASSTHROUGH_ATTR, on);
 			if (host === panelEl) host.style.setProperty('pointer-events', on ? 'none' : 'auto', 'important');
 		}
@@ -2397,9 +2401,20 @@ ${COMMON_CSS}
 		function syncSelection() {
 			members = members.filter(m => m?.isConnected);
 			if (!members.length) { setLostState(); return; }
+			if (!zoomTarget?.isConnected) {
+				// Revival after a loss: the old primary is gone, so header, zoom
+				// and style seeding must re-seat on the first surviving member
+				// instead of describing the disconnected element forever.
+				zoomTarget = members[0];
+				curData = capturableEl(members[0]).data;
+				zoomTag.textContent = compactLabel(members[0]);
+				refreshStyleInputs();
+				showOutline(zoomTarget);
+			}
 			// Reviving from a lost state must undo everything setLostState changed.
 			popover.classList.remove('rf-lost');
 			selEl.classList.remove('rf-lost-status');
+			similarBtn.disabled = false;
 			submitBtn.title = '';
 			renderHeader();
 			// Badge the non-primary members 1..N; the primary is called out as 1 in
@@ -2428,6 +2443,12 @@ ${COMMON_CSS}
 			selList.innerHTML = '';
 			selList.style.display = 'none';
 			zoomRow.style.display = 'none';
+			// Nothing found: the stale count/hint and a Select-similar aimed at a
+			// disconnected element only confuse. Add-element stays available \u2014
+			// picking a live element is exactly how a lost draft revives.
+			selCount.textContent = 'Selection \u2014 none found';
+			primaryHint.style.display = 'none';
+			similarBtn.disabled = true;
 			submitBtn.title = 'The selected element is gone — captured details will be saved';
 		}
 
@@ -3326,7 +3347,7 @@ ${COMMON_CSS}
 		helpBtn.textContent = '?';
 		helpBtn.setAttribute('aria-label', 'Show feedback gestures');
 		helpBtn.title = 'Show feedback gestures';
-		helpBtn.addEventListener('click', () => showToast(CHORD_HINT + ' + click · long-press · Alt+Shift+E · double-tap opens this panel · Alt+Shift+R returns the popover'));
+		helpBtn.addEventListener('click', () => showToast(CHORD_HINT + ' · long-press · Alt+Shift+E · double-tap opens this panel · Alt+Shift+R returns the popover'));
 		header.appendChild(h2);
 		header.appendChild(count);
 		header.appendChild(helpBtn);
@@ -3531,7 +3552,7 @@ ${COMMON_CSS}
 		const footer = document.createElement('div');
 		footer.className = 'rf-panel-footer';
 		const ftCatBar = document.createElement('div');
-		ftCatBar.style.cssText = 'display:flex;gap:4px;margin-bottom:6px';
+		ftCatBar.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px';
 		for (const c of CATEGORIES) {
 			const btn = document.createElement('button');
 			btn.className = 'rf-cat-btn' + (c.id === activeCategory ? ' active' : '');
@@ -3927,6 +3948,11 @@ ${COMMON_CSS}
 		adoptStyles(root);
 		const b = document.createElement('div');
 		b.className = 'rf-banner';
+		b.style.cursor = 'pointer';
+		b.title = 'Cancel picking';
+		// Clicking the banner cancels the pick and restores the draft, instead
+		// of picking whatever element happens to sit underneath the banner.
+		b.addEventListener('click', () => exitPick(null));
 		// The banner is created on entry, so a live region announces the new
 		// mode (and how to leave it) without moving focus out of the page.
 		b.setAttribute('role', 'status');
@@ -3934,10 +3960,11 @@ ${COMMON_CSS}
 		const strong = document.createElement('b');
 		strong.textContent = spec.banner;
 		const hint = document.createElement('span');
-		hint.textContent = 'Esc to cancel';
+		hint.textContent = 'Click banner or press Esc to cancel';
 		b.appendChild(strong);
 		b.appendChild(hint);
 		root.appendChild(b);
+		host.style.pointerEvents = 'auto';
 		pickBannerEl = host;
 	}
 
