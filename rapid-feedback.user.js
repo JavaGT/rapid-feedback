@@ -1867,7 +1867,7 @@
 		return `
 ${COMMON_CSS}
 .rf-popover{width:min(${POPOVER_W}px, calc(100vw - 2 * ${POPOVER_INSETS.pad}px));max-height:calc(100dvh - 2 * ${POPOVER_INSETS.pad}px);overflow-y:auto;background:#fff;border:1px solid #d7dfe5;border-radius:12px;padding:16px;box-shadow:0 14px 45px rgba(23,32,45,0.18);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#18212b;pointer-events:auto}
-.rf-drag-handle{display:flex;justify-content:center;align-items:center;height:8px;margin:-6px 0 8px;cursor:grab;border-radius:6px}
+.rf-drag-handle{display:flex;justify-content:center;align-items:center;height:8px;margin:-6px 0 8px;cursor:grab;border-radius:6px;touch-action:none}
 .rf-drag-handle::before{content:'';width:36px;height:4px;border-radius:2px;background:#d7dfe5}
 .rf-drag-handle:hover::before{background:#b9c6cf}
 .rf-dragging,.rf-dragging *{cursor:grabbing !important}
@@ -2175,7 +2175,7 @@ ${COMMON_CSS}
 		if (!freshSide && popoverSide && popoverSide !== 'overlap') {
 			if (popoverSide === 'below') return { top: clampTop(r.bottom + gap), left: clampLeft(r.left) };
 			if (popoverSide === 'above') return { top: clampTop(r.top - h - gap), left: clampLeft(r.left) };
-			if (popoverSide === 'right') return { top: clampTop(r.top), left: clampLeft(r.right + gap) };
+			if (popoverSide === 'right') return { top: clampTop(r.top), left: clampLeft((Number.isFinite(r.right) ? r.right : r.left) + gap) };
 			if (popoverSide === 'left') return { top: clampTop(r.top), left: clampLeft(r.left - POPOVER_W - gap) };
 		}
 		const pos = placePopover(targetRect, POPOVER_W, h);
@@ -2237,12 +2237,19 @@ ${COMMON_CSS}
 	// A static popover therefore costs ~zero frames instead of a per-frame rect read.
 	function startAnchor(host, getTarget) {
 		stopAnchor();
-		anchor = { host, getTarget, raf: 0, last: '', markerLast: '', idleFrames: 0, scrollDocuments: new Set() };
-		const tick = () => {
+		anchor = { host, getTarget, raf: 0, last: '', markerLast: '', idleFrames: 0, scrollDocuments: new Set(), targetRo: null, obsEl: null, errCount: 0 };
+		const tickInner = () => {
 			if (!anchor) return;
 			let changed = false;
 			const el = anchor.getTarget();
 			if (el && el.isConnected) {
+				// Size-only reflows (fonts, lazy content) move the target without
+				// any scroll/resize/mutation wake once suspended; a ResizeObserver
+				// on the target itself is the wake for exactly that case.
+				if (anchor.targetRo && anchor.obsEl !== el) {
+					try { anchor.targetRo.disconnect(); anchor.targetRo.observe(el); } catch {}
+					anchor.obsEl = el;
+				}
 				const r = getFixedRect(el);
 				const popH = measurePopover();
 				const key = r.top + ':' + r.left + ':' + r.width + ':' + r.height + ':' + innerWidth + ':' + innerHeight + ':' + popH;
@@ -2273,9 +2280,23 @@ ${COMMON_CSS}
 				anchor.raf = 0; // suspended
 			}
 		};
+		// Exception recovery: a throwing tick (hostile rect getter, exploding
+		// layout read) must not wedge the loop forever \u2014 raf stays set, so
+		// wake() would refuse restart. Clear the poisoned key, retry a few
+		// frames, then suspend until the next real wake (which resets the count).
+		const tick = () => {
+			try { tickInner(); }
+			catch {
+				if (!anchor) return;
+				anchor.last = '';
+				anchor.errCount = (anchor.errCount || 0) + 1;
+				anchor.raf = anchor.errCount <= 3 ? requestAnimationFrame(tick) : 0;
+			}
+		};
 		anchor.wake = () => {
 			if (!anchor || anchor.raf) return;
 			anchor.idleFrames = 0;
+			anchor.errCount = 0;
 			anchor.raf = requestAnimationFrame(tick);
 		};
 		addEventListener('scroll', anchor.wake, { capture: true, passive: true });
@@ -2296,6 +2317,9 @@ ${COMMON_CSS}
 		anchor.wheelWake = () => anchor.wake();
 		addEventListener('wheel', anchor.wheelWake, { capture: true, passive: true });
 		addEventListener('pointerdown', anchor.wheelWake, { capture: true, passive: true });
+		// Focus-driven reflow (sticky/footers shifting when fields gain focus)
+		// moves targets with no scroll/resize/mutation the loop can hear.
+		addEventListener('focusin', anchor.wake, { capture: true, passive: true });
 		anchor.attrObserver = new MutationObserver((records) => {
 			if (records.some(r => !isRfChrome(r.target))) anchor.wake();
 		});
@@ -2314,6 +2338,9 @@ ${COMMON_CSS}
 				anchor.ro.observe(popEl);
 			}
 		} catch {}
+		try {
+			if (typeof ResizeObserver !== 'undefined') anchor.targetRo = new ResizeObserver(() => anchor.wake());
+		} catch {}
 		anchor.lastScrollX = scrollX; anchor.lastScrollY = scrollY;
 		anchor.lastW = innerWidth; anchor.lastH = innerHeight;
 		anchor.raf = requestAnimationFrame(tick);
@@ -2325,8 +2352,10 @@ ${COMMON_CSS}
 		removeEventListener('scroll', anchor.wake, { capture: true });
 		removeEventListener('wheel', anchor.wheelWake, { capture: true });
 		removeEventListener('pointerdown', anchor.wheelWake, { capture: true });
+		removeEventListener('focusin', anchor.wake, { capture: true });
 		anchor.attrObserver?.disconnect();
 		anchor.ro?.disconnect();
+		anchor.targetRo?.disconnect();
 		for (const doc of anchor.scrollDocuments) doc.removeEventListener('scroll', anchor.wake, { capture: true });
 		removeEventListener('resize', anchor.wake);
 		const vv = window.visualViewport;
@@ -3384,9 +3413,11 @@ ${COMMON_CSS}
 		if (drag) {
 			removeEventListener('pointermove', drag.move);
 			removeEventListener('pointerup', drag.up);
+			removeEventListener('pointercancel', drag.cancel || drag.up);
 			for (const doc of drag.documents) {
 				doc.removeEventListener('pointermove', drag.move);
 				doc.removeEventListener('pointerup', drag.up);
+				doc.removeEventListener('pointercancel', drag.cancel || drag.up);
 			}
 			drag = null;
 		}
@@ -3462,6 +3493,7 @@ ${COMMON_CSS}
 	// until Cancel/Esc resets it. Sub-4px movements are clicks, not drags.
 	function beginPopoverDrag(e, host) {
 		if (e.button != null && e.button !== 0) return;
+		const startPointerId = e.pointerId != null ? e.pointerId : null;
 		const startClient = topClientPoint(e);
 		// Pointerdown on the non-focusable handle drops focus out of the
 		// comment box; remember it so pointerup can hand it back.
@@ -3469,6 +3501,7 @@ ${COMMON_CSS}
 		let base = popoverOffset || currentAutoPosition(host);
 		let moved = false;
 		const move = (ev) => {
+			if (startPointerId != null && ev.pointerId !== startPointerId) return;
 			const point = topClientPoint(ev);
 			const dx = point.x - startClient.x;
 			const dy = point.y - startClient.y;
@@ -3481,12 +3514,18 @@ ${COMMON_CSS}
 			};
 			applyPopoverPosition(host, popoverOffset.y, popoverOffset.x);
 		};
-		const up = () => {
+		// pointercancel shares the pointerup teardown: a touch scroll/pinch
+		// takeover cancels the pointer mid-drag, and without this the grabbing
+		// cursor and userSelect stick and the move closure leaks.
+		const finish = (ev) => {
+			if (ev && startPointerId != null && ev.pointerId !== startPointerId) return;
 			removeEventListener('pointermove', move);
-			removeEventListener('pointerup', up);
+			removeEventListener('pointerup', finish);
+			removeEventListener('pointercancel', finish);
 			for (const doc of drag.documents) {
 				doc.removeEventListener('pointermove', move);
-				doc.removeEventListener('pointerup', up);
+				doc.removeEventListener('pointerup', finish);
+				doc.removeEventListener('pointercancel', finish);
 			}
 			drag = null;
 			host.style.userSelect = '';
@@ -3496,12 +3535,14 @@ ${COMMON_CSS}
 			if (moved) savePopoverOffset();
 		};
 		const documents = new Set([...feedbackEventDocuments].filter(doc => doc !== document));
-		drag = { move, up, documents };
+		drag = { move, up: finish, cancel: finish, documents };
 		addEventListener('pointermove', move);
-		addEventListener('pointerup', up);
+		addEventListener('pointerup', finish);
+		addEventListener('pointercancel', finish);
 		for (const doc of documents) {
 			doc.addEventListener('pointermove', move);
-			doc.addEventListener('pointerup', up);
+			doc.addEventListener('pointerup', finish);
+			doc.addEventListener('pointercancel', finish);
 		}
 	}
 
@@ -3511,7 +3552,7 @@ ${COMMON_CSS}
 	// unreachable for the synthetic rect, as today.
 	function currentAutoPosition(host) {
 		const el = anchor?.getTarget?.() || null;
-		const r = el?.isConnected ? getFixedRect(el) : { bottom: 80, left: Math.max(POPOVER_INSETS.pad, (innerWidth - POPOVER_W) / 2), top: 80 };
+		const r = el?.isConnected ? getFixedRect(el) : { bottom: 80, left: Math.max(POPOVER_INSETS.pad, (innerWidth - POPOVER_W) / 2), right: Math.max(POPOVER_INSETS.pad, (innerWidth + POPOVER_W) / 2), top: 80 };
 		const pos = resolvePopoverPos(r, measurePopover(), false);
 		return { x: pos.left, y: pos.top };
 	}
