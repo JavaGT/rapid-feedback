@@ -2330,6 +2330,9 @@ ${COMMON_CSS}
 	function containTab(root, container) {
 		root.addEventListener('keydown', (e) => {
 			if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
+			// During a pick, Tab must reach page elements (focus-driven preview +
+			// Enter confirms), so containment stands down until the pick ends.
+			if (pickMode) return;
 			const els = [...container.querySelectorAll('button, input, textarea, [tabindex]')]
 				.filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
 			if (!els.length) return;
@@ -2388,7 +2391,9 @@ ${COMMON_CSS}
 		popover.className = 'rf-popover';
 		popover.style.pointerEvents = 'auto';
 		popover.setAttribute('role', 'dialog');
-		popover.setAttribute('aria-modal', 'true');
+		// Deliberately NOT aria-modal: the page stays pointer-live while the
+		// editor is open (chord-add grows the selection mid-edit), so modality
+		// would be a false claim. Tab containment below is cycling, not modality.
 		popover.setAttribute('aria-label', 'Add feedback for ' + (data?.tag || 'element'));
 
 		// Drag handle. The whole strip is the grip; the drag threshold inside
@@ -2396,6 +2401,27 @@ ${COMMON_CSS}
 		const dragHandle = document.createElement('div');
 		dragHandle.className = 'rf-drag-handle';
 		dragHandle.title = 'Drag to move. Alt+Shift+R resets the position.';
+		dragHandle.tabIndex = 0;
+		dragHandle.setAttribute('aria-label', 'Move popover with arrow keys; Alt+Shift+R resets its position');
+		dragHandle.addEventListener('keydown', (e) => {
+			const step = e.shiftKey ? 24 : 8;
+			let dx = 0, dy = 0;
+			if (e.key === 'ArrowLeft') dx = -step;
+			else if (e.key === 'ArrowRight') dx = step;
+			else if (e.key === 'ArrowUp') dy = -step;
+			else if (e.key === 'ArrowDown') dy = step;
+			else return;
+			e.preventDefault();
+			e.stopPropagation();
+			const base = popoverOffset || currentAutoPosition(host);
+			const { pad } = POPOVER_INSETS;
+			popoverOffset = {
+				x: clamp(base.x + dx, pad, Math.max(pad, innerWidth - POPOVER_W - pad)),
+				y: clamp(base.y + dy, pad, Math.max(pad, innerHeight - measurePopover() - pad)),
+			};
+			applyPopoverPosition(host, popoverOffset.y, popoverOffset.x);
+			savePopoverOffset();
+		});
 		dragHandle.addEventListener('pointerdown', (e) => {
 			e.stopPropagation();
 			host.style.userSelect = 'none';
@@ -2487,6 +2513,16 @@ ${COMMON_CSS}
 		selBox.appendChild(selHead);
 		selBox.appendChild(selList);
 		popover.appendChild(selBox);
+		// Keyboard equivalent of the row hover preview: focusing a row's \u2605/\u00d7
+		// outlines that member, focus leaving the list restores the primary.
+		selList.addEventListener('focusin', (e) => {
+			const row = e.target.closest?.('.rf-sel-row');
+			if (!row) return;
+			const idx = [...selList.querySelectorAll('.rf-sel-row')].indexOf(row);
+			const m = members[idx];
+			if (m) showOutline(m, idx === 0 ? 'target' : 'member');
+		});
+		selList.addEventListener('focusout', () => { if (members[0]) showOutline(members[0]); });
 
 		// Zoom row \u2014 walk the tree to retarget. Ambiguous for a group, so hidden there.
 		const zoomRow = document.createElement('div');
@@ -3490,7 +3526,8 @@ ${COMMON_CSS}
 		panel.className = 'rf-panel';
 		panel.style.pointerEvents = 'auto';
 		panel.setAttribute('role', 'dialog');
-		panel.setAttribute('aria-modal', 'true');
+		// Not aria-modal for the same reason as the popover: the page and the
+		// other surface stay live underneath; Tab cycling is containment only.
 		panel.setAttribute('aria-label', 'Rapid Feedback panel');
 
 		const header = document.createElement('div');
@@ -4154,6 +4191,10 @@ ${COMMON_CSS}
 		b.className = 'rf-banner';
 		b.style.cursor = 'pointer';
 		b.title = 'Cancel picking';
+		b.tabIndex = 0;
+		b.addEventListener('keydown', (ev) => {
+			if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); exitPick(null); }
+		});
 		// Clicking the banner cancels the pick and restores the draft, instead
 		// of picking whatever element happens to sit underneath the banner.
 		b.addEventListener('click', () => exitPick(null));
@@ -4164,7 +4205,7 @@ ${COMMON_CSS}
 		const strong = document.createElement('b');
 		strong.textContent = spec.banner;
 		const hint = document.createElement('span');
-		hint.textContent = 'Click banner or press Esc to cancel';
+		hint.textContent = 'Tab to an element, Enter picks \u00b7 Esc cancels';
 		b.appendChild(strong);
 		b.appendChild(hint);
 		root.appendChild(b);
@@ -4573,6 +4614,33 @@ ${COMMON_CSS}
 		const reason = spec.rejectIf(target, pickMode);
 		if (reason) { showToast(reason); return; }
 		exitPick(spec.convert(target));
+	}, CAPTURE);
+
+	// Keyboard pick completion: while picking, Tab reaches page focusables
+	// (containment stands down), focusin previews the outline on the focused
+	// element, and Enter confirms it through the same reject/convert path as
+	// a click. Non-focusable targets remain pointer-only by necessity \u2014 a
+	// keyboard cannot focus them \u2014 and Esc/banner-click still cancel.
+	addFeedbackListener('focusin', (e) => {
+		if (!pickMode) return;
+		let target = null;
+		try { target = e.composedPath()[0]; } catch {}
+		if (!target || target === document.body || isRfChrome(target)) return;
+		showOutline(target, PICK_MODES[pickMode.kind].outline);
+	}, CAPTURE);
+
+	addFeedbackListener('keydown', (e) => {
+		if (!pickMode || e.key !== 'Enter' || e.repeat) return;
+		let target = null;
+		try { target = e.composedPath()[0]; } catch {}
+		const doc = target?.ownerDocument || document;
+		const focused = doc.activeElement;
+		if (!focused || focused === doc.body || focused !== target || isRfChrome(focused)) return;
+		killEvent(e);
+		const spec = PICK_MODES[pickMode.kind];
+		const reason = spec.rejectIf(focused, pickMode);
+		if (reason) { showToast(reason); return; }
+		exitPick(spec.convert(focused));
 	}, CAPTURE);
 
 	// Chord-hold: show outline on mousemove. Hit-testing plus a rect read per event

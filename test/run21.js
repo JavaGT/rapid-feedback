@@ -61,7 +61,7 @@ module.exports = async function run21() {
 				modal: p.getAttribute('aria-modal'),
 				taLabel: p.querySelector('.rf-popover-ta').getAttribute('aria-label'),
 			}; })()`);
-		check('popover declares aria-modal and names its comment box', sem.modal === 'true' && !!sem.taLabel, JSON.stringify(sem));
+		check('popover does not claim aria-modal (pointer-non-modal by design) and names its comment box', sem.modal === null && !!sem.taLabel, JSON.stringify(sem));
 		await page.keyboard.press('Escape');
 		await waitForPopoverGone(page);
 		await delay(200);
@@ -79,7 +79,7 @@ module.exports = async function run21() {
 				modal: root.querySelector('.rf-panel').getAttribute('aria-modal'),
 				 genLabel: root.querySelector('.rf-panel-footer textarea').getAttribute('aria-label'),
 			}; })()`);
-		check('panel declares aria-modal and names its quick box', panelSem.modal === 'true' && !!panelSem.genLabel, JSON.stringify(panelSem));
+		check('panel does not claim aria-modal and names its quick box', panelSem.modal === null && !!panelSem.genLabel, JSON.stringify(panelSem));
 		await page.keyboard.press('Escape');
 		await delay(200);
 		check('panel closed at suite end', !(await panelOpen()), '');
