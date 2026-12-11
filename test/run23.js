@@ -50,7 +50,9 @@ module.exports = async function run23() {
 		const delBox = await page.evaluate(`(() => { const root = ${PANEL};
 			const b = root.querySelector('.rf-card .rf-btn-del');
 			const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
-		await page.mouse.click(delBox.x, delBox.y);
+		await page.mouse.click(delBox.x, delBox.y); // arm
+		await delay(150);
+		await page.mouse.click(delBox.x, delBox.y); // confirm delete
 		await delay(300);
 		let st = { anns: await annCount(), cards: await panelCount(), toasts: await page.evaluate(TOASTS) };
 		check('failed delete rolls back: card and record both survive, honest error toast',

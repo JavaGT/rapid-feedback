@@ -1858,6 +1858,9 @@
 .rf-btn{padding:6px 13px;border:1px solid #d7dfe5;border-radius:7px;cursor:pointer;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#fff;color:#18212b}
 .rf-cat-btn{padding:4px 10px;border:1px solid #d7dfe5;border-radius:14px;cursor:pointer;font:11px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:transparent;color:#697783}
 .rf-cat-btn.active{border-color:#35ae70;background:#dff7e9;color:#146331}
+.rf-btn.rf-btn-armed,.rf-btn-icon.rf-btn-armed{border-color:#c0392b;background:#fdecea;color:#992b1f;font-weight:600}
+:focus-visible{outline:2px solid #1f7a4a;outline-offset:2px}
+@media (forced-colors: active){:focus-visible{outline-color:Highlight}.rf-btn-armed{border-color:Highlight}}
 `;
 	function popoverStyles() {
 		return `
@@ -1869,7 +1872,6 @@ ${COMMON_CSS}
 .rf-dragging,.rf-dragging *{cursor:grabbing !important}
 .rf-lost .rf-title,.rf-lost .rf-source,.rf-lost .rf-sub,.rf-lost .rf-quote,.rf-lost .rf-sel{opacity:0.55;transition:opacity 0.15s}
 .rf-lost-status{font-size:10px;color:#9b2c2c;margin:3px 0}
-.rf-btn-armed{border-color:#c0392b;background:#fdecea;color:#992b1f;font-weight:600}
 .rf-popover-ta{width:100%;min-height:60px;padding:8px 10px;border:1px solid #d7dfe5;border-radius:8px;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;resize:vertical;background:#f7f9fa;color:#18212b}
 .rf-popover-ta:focus{outline:2px solid #258a55;outline-offset:-1px}
 .rf-btn:hover{background:#f1f4f6}
@@ -3598,7 +3600,7 @@ ${COMMON_CSS}
 		// Two-step in-panel confirm: one misclick shouldn't wipe everything, and
 		// native dialogs can't be trusted on pages that override window.confirm.
 		const clearBtn = toolbarBtn('Clear', () => {
-			if (!annotations.length) return;
+			if (!annotations.length) { showToast('Nothing to clear'); return; }
 			if (clearBtn.dataset.armed) {
 				delete clearBtn.dataset.armed;
 				clearBtn.textContent = 'Clear';
@@ -3698,6 +3700,24 @@ ${COMMON_CSS}
 			const a = annotations[idx];
 			if (!a) return;
 			if (delBtn) {
+				// Two-tap arm, like Clear/Cut All: this ~21px \u00d7 sits 4px from \u270e and
+				// the delete is tombstoned cross-tab with no undo, so one stray tap
+				// must not be enough. First tap arms (visible red + toast), second
+				// tap within the window deletes.
+				if (!delBtn.dataset.armed) {
+					delBtn.dataset.armed = '1';
+					delBtn.classList.add('rf-btn-armed');
+					delBtn.title = 'Click again to delete';
+					showToast('Click \u00d7 again to delete');
+					setTimeout(() => {
+						if (delBtn.dataset.armed && delBtn.isConnected) {
+							delete delBtn.dataset.armed;
+							delBtn.classList.remove('rf-btn-armed');
+							delBtn.title = 'Delete annotation';
+						}
+					}, 2500);
+					return;
+				}
 				persist(() => { markDeleted([a]); annotations.splice(idx, 1); }, 'Deleted');
 				return;
 			}
@@ -3941,6 +3961,7 @@ ${COMMON_CSS}
 			delBtn.setAttribute('data-idx', String(i));
 			delBtn.textContent = '\u00d7';
 			delBtn.setAttribute('aria-label', 'Delete annotation');
+			delBtn.title = 'Delete annotation';
 			right.appendChild(editBtn);
 			right.appendChild(delBtn);
 			body.appendChild(left);

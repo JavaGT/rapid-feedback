@@ -130,7 +130,9 @@ module.exports = async function run19() {
 		await waitFor(page, `(() => { const p = ${PANEL_ACTIVE}; return p && p.cards === 2; })()`, { description: 'two cards seeded' });
 		await page.evaluate(`(() => { const panel = ${PANEL};
 			panel.querySelector('.rf-card .rf-btn-del').focus(); })()`);
-		await page.keyboard.press('Enter');
+		await page.keyboard.press('Enter'); // first press arms the delete
+		await delay(150);
+		await page.keyboard.press('Enter'); // second press confirms
 		await delay(300);
 		let pa = await page.evaluate(PANEL_ACTIVE);
 		check('deleting a card by keyboard focuses the next card\'s delete button',
