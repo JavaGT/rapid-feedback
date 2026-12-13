@@ -322,6 +322,8 @@ module.exports = async function run() {
 		})()`);
 		check('the panel shows the saved annotation', !!delPt, JSON.stringify(delPt));
 		await page.mouse.click(delPt.x, delPt.y);
+		await delay(150);
+		await page.mouse.click(delPt.x, delPt.y); // second tap confirms the armed delete
 		await delay(250);
 		const afterDelete = await page.evaluate(`(() => ({
 			annotations: window.__SCOPE_FEEDBACK_API__.annotations.length,
