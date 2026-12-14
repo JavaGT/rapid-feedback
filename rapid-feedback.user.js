@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.34
+// @version      5.35
+// @note         v5.35: absorb interactions inside the feedback popup and panel reliably over host modals — runs at document-start so window-capture handlers beat page scripts, covers focusin/focusout/blur focus-outside dismissers, restores native target/composedPath inside closed shadow roots, and stops UI events from bubbling out of chrome hosts
 // @note         v5.34: Terra-approved backlog from the 256-audit program (items 1-10, 12, 14-16 as amended; item 11 rejected, 13 deferred): stored rows validated on load and reconcile, export-time credential stripping (userinfo/fragment/extra params, JSON route) with capture-time bidi stripping, markdown fields fully sanitised with first-line forge guards, stable-id panel flush, Cut All version guard, popover-Cut identity guard, authored focus rings in both roots plus forced-colors support, two-tap-armed card delete with the armed style actually shipping to the panel, aria-modal claims removed (pointer-non-modal by design), keyboard pick completion + row previews + arrow-key drag, FAB lifecycle hardening (host-removal rebuild, timer arming, chromeHosts cleanup, safe-area offsets, coarse-pointer 16px fields, long-press reveal), anchor tick exception recovery + target observer + focusin wake, pointercancel drag cleanup, toast severity classification with 6s errors, per-suite harness isolation/timing/smoke tier, pattern owner docs in docs/patterns.md, and page-direction propagation into shadow hosts
 // @note         v5.33: rounds A and B of the four-agent UX loop (SubQ, Seaglass and Crux again, full scope each): partial member loss re-syncs live and external loss no longer counts as draft work; storage-unavailable boots run as an honest in-memory session; invalid CSS values are never recorded as tweaks; a quota-failed inline save restores the displayed text; window resize re-syncs the FAB across the narrow breakpoint; a failed Submit shows one composed toast; closing a chord-opened popover with no predecessor lands focus on the FAB
 // @note         v5.32: four-agent UX loop (opening run plus SubQ, Seaglass and Crux passes with a SubQ backfill): Tab cycles inside the editor and panel with declared modality and named controls; Escape layers inline edit, then popover, then panel quick draft; failed saves roll back transactionally instead of leaving phantom cards; Styles labels sit with their inputs; the pick banner cancels on click; a revived lost popover describes its surviving element; narrow-screen panel close returns focus to the revealed FAB
@@ -34,6 +35,7 @@
 // @note         v5.5: saved selections reopen for full editing with missing-member disclosure, direct-sibling similar selection and undo, primary guidance, distinct duplicate labels, and SPA draft-close handling
 // @author       JavaGT
 // @match        *://*/*
+// @run-at       document-start
 // @grant        none
 // @homepageURL  https://github.com/JavaGT/rapid-feedback
 // @supportURL   https://github.com/JavaGT/rapid-feedback/issues
@@ -178,7 +180,19 @@
 	// Our own handlers that read e.target therefore recover the real node from
 	// composedPath() (eventFromRfChrome / rfComposedTarget below), where the
 	// original path still follows the presented prefix.
-	const HIJACK_TYPES = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click'];
+	const HIJACK_TYPES = [
+		'pointerdown', 'pointerup', 'mousedown', 'mouseup',
+		'touchstart', 'touchend', 'click', 'auxclick', 'contextmenu', 'focusin',
+	];
+	// Events absorbed in bubble phase at our chrome host boundary so no page
+	// bubble listener on <html>, document, or window ever sees interactions
+	// inside rapid-feedback's UI (even when no host modal is detected, or when
+	// a handler checks geometry/keys rather than composedPath/target).
+	const ABSORB_BUBBLE_TYPES = [
+		'pointerdown', 'pointerup', 'mousedown', 'mouseup',
+		'touchstart', 'touchend', 'click', 'dblclick', 'auxclick', 'contextmenu',
+		'focusin', 'focusout', 'keydown', 'keyup', 'keypress', 'input', 'change', 'beforeinput',
+	];
 	function pageTopLayer() {
 		const layers = [...document.querySelectorAll('dialog[open], [popover]:popover-open')]
 			.filter(el => !isOwnChrome(el));
@@ -277,6 +291,20 @@
 			try {
 				Object.defineProperty(e, 'target', { configurable: true, writable: true, value: presented[0] });
 			} catch { /* keep the real target */ }
+		}, { capture: true });
+	}
+	// When focus leaves a host modal into our chrome, focusout/blur fires on
+	// the modal's element with relatedTarget = our chrome host. Present
+	// relatedTarget as inside the modal so focus-outside dismissers and focus
+	// traps do not close the modal or yank focus back.
+	for (const type of ['focusout', 'blur']) {
+		addEventListener(type, (e) => {
+			if (!e.relatedTarget || !isRfChrome(e.relatedTarget)) return;
+			const presented = pressSurfacePrefix();
+			if (!presented?.length) return;
+			try {
+				Object.defineProperty(e, 'relatedTarget', { configurable: true, writable: true, value: presented[0] });
+			} catch { /* keep the real relatedTarget */ }
 		}, { capture: true });
 	}
 	// One declared ladder instead of magic numbers repeated at six call sites:
@@ -397,8 +425,9 @@
 			anchor.scrollDocuments.add(doc);
 		}
 		if (drag && doc !== document) {
-			doc.addEventListener('pointermove', drag.move);
-			doc.addEventListener('pointerup', drag.up);
+			doc.addEventListener('pointermove', drag.move, true);
+			doc.addEventListener('pointerup', drag.up, true);
+			doc.addEventListener('pointercancel', drag.cancel || drag.up, true);
 			drag.documents.add(doc);
 		}
 		watchFeedbackDocument(doc);
@@ -1751,6 +1780,21 @@
 		// comments are none of the host page's business. Everything that needs the
 		// root later holds its own reference.
 		const root = host.attachShadow({ mode: 'closed' });
+		// Restore the native target/composedPath inside our shadow root after the
+		// window-capture presentation has passed page capture listeners: in a
+		// closed shadow root, the capture-time snapshot omits inner shadow nodes,
+		// so leaving the shadowed properties in place breaks in-shadow delegation.
+		for (const type of HIJACK_TYPES) {
+			root.addEventListener(type, (e) => {
+				try { delete e.target; } catch {}
+				try { delete e.composedPath; } catch {}
+			}, { capture: true });
+		}
+		// Absorb UI events at the host boundary in bubble phase so page bubble
+		// listeners on <html>/document/window never see interactions in our UI.
+		for (const type of ABSORB_BUBBLE_TYPES) {
+			host.addEventListener(type, (e) => { e.stopPropagation(); });
+		}
 		// Direction inherits from the host page's <html dir>: our own `all:initial`
 		// would otherwise pin every surface LTR on RTL pages (flex rows then
 		// mirror for free; physical placement/docking stays deliberate).
@@ -1823,15 +1867,18 @@
 			}
 		}, 50);
 	}
-	new MutationObserver((records) => {
-		for (const rec of records) {
-			for (const node of rec.removedNodes) {
-				if (node.nodeType !== 1 || node.hasAttribute?.('data-rf-transient')) continue;
-				if (!node.hasAttribute?.(RF_CHROME_ATTR)) continue;
-				scheduleChromeHeal();
+	function observeChromeHeal() {
+		if (!document.documentElement) return;
+		new MutationObserver((records) => {
+			for (const rec of records) {
+				for (const node of rec.removedNodes) {
+					if (node.nodeType !== 1 || node.hasAttribute?.('data-rf-transient')) continue;
+					if (!node.hasAttribute?.(RF_CHROME_ATTR)) continue;
+					scheduleChromeHeal();
+				}
 			}
-		}
-	}).observe(document.documentElement, { childList: true });
+		}).observe(document.documentElement, { childList: true });
+	}
 
 	// Inline <style> nodes are refused by a strict style-src. Move the finished
 	// style text into an adopted sheet, which is CSP-exempt, and drop the nodes.
@@ -3417,13 +3464,13 @@ ${COMMON_CSS}
 	function hidePopover() {
 		const editRefAtHide = activeEditRef;
 		if (drag) {
-			removeEventListener('pointermove', drag.move);
-			removeEventListener('pointerup', drag.up);
-			removeEventListener('pointercancel', drag.cancel || drag.up);
+			removeEventListener('pointermove', drag.move, true);
+			removeEventListener('pointerup', drag.up, true);
+			removeEventListener('pointercancel', drag.cancel || drag.up, true);
 			for (const doc of drag.documents) {
-				doc.removeEventListener('pointermove', drag.move);
-				doc.removeEventListener('pointerup', drag.up);
-				doc.removeEventListener('pointercancel', drag.cancel || drag.up);
+				doc.removeEventListener('pointermove', drag.move, true);
+				doc.removeEventListener('pointerup', drag.up, true);
+				doc.removeEventListener('pointercancel', drag.cancel || drag.up, true);
 			}
 			drag = null;
 		}
@@ -3525,13 +3572,13 @@ ${COMMON_CSS}
 		// cursor and userSelect stick and the move closure leaks.
 		const finish = (ev) => {
 			if (ev && startPointerId != null && ev.pointerId !== startPointerId) return;
-			removeEventListener('pointermove', move);
-			removeEventListener('pointerup', finish);
-			removeEventListener('pointercancel', finish);
+			removeEventListener('pointermove', move, true);
+			removeEventListener('pointerup', finish, true);
+			removeEventListener('pointercancel', finish, true);
 			for (const doc of drag.documents) {
-				doc.removeEventListener('pointermove', move);
-				doc.removeEventListener('pointerup', finish);
-				doc.removeEventListener('pointercancel', finish);
+				doc.removeEventListener('pointermove', move, true);
+				doc.removeEventListener('pointerup', finish, true);
+				doc.removeEventListener('pointercancel', finish, true);
 			}
 			drag = null;
 			host.style.userSelect = '';
@@ -3542,13 +3589,13 @@ ${COMMON_CSS}
 		};
 		const documents = new Set([...feedbackEventDocuments].filter(doc => doc !== document));
 		drag = { move, up: finish, cancel: finish, documents };
-		addEventListener('pointermove', move);
-		addEventListener('pointerup', finish);
-		addEventListener('pointercancel', finish);
+		addEventListener('pointermove', move, true);
+		addEventListener('pointerup', finish, true);
+		addEventListener('pointercancel', finish, true);
 		for (const doc of documents) {
-			doc.addEventListener('pointermove', move);
-			doc.addEventListener('pointerup', finish);
-			doc.addEventListener('pointercancel', finish);
+			doc.addEventListener('pointermove', move, true);
+			doc.addEventListener('pointerup', finish, true);
+			doc.addEventListener('pointercancel', finish, true);
 		}
 	}
 
@@ -4687,6 +4734,7 @@ ${COMMON_CSS}
 	// keyboard cannot focus them \u2014 and Esc/banner-click still cancel.
 	addFeedbackListener('focusin', (e) => {
 		if (!pickMode) return;
+		if (eventFromRfChrome(e)) return;
 		let target = null;
 		try { target = e.composedPath()[0]; } catch {}
 		if (!target || target === document.body || isRfChrome(target)) return;
@@ -4912,7 +4960,7 @@ ${COMMON_CSS}
 		hideOutline();
 	}
 	addEventListener('blur', releaseChordFromFocusLoss);
-	addEventListener('focusin', releaseChordFromFocusLoss);
+	addEventListener('focusin', releaseChordFromFocusLoss, true);
 	addEventListener('pointerdown', (e) => {
 		if (chordWasActive && !e.altKey && !e.metaKey && !e.ctrlKey) releaseChordFromFocusLoss();
 	}, true);
@@ -5084,9 +5132,20 @@ ${COMMON_CSS}
 	}
 
 	// --- Init ---
-	if (IS_TOP_FRAME) scanFeedbackFrames(document);
 	load();
 	loadPopoverOffset();
-	createFab();
-	if (hasAnnotations()) revealFab();
+	let domBooted = false;
+	function bootDom() {
+		if (domBooted || !document.documentElement) return;
+		domBooted = true;
+		observeChromeHeal();
+		if (IS_TOP_FRAME) scanFeedbackFrames(document);
+		createFab();
+		if (hasAnnotations()) revealFab();
+	}
+	if (document.readyState === 'loading' || !document.documentElement) {
+		document.addEventListener('DOMContentLoaded', bootDom, { once: true });
+	} else {
+		bootDom();
+	}
 })();

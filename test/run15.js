@@ -334,6 +334,93 @@ module.exports = async function run() {
 		check('and the delete press did not dismiss the modal',
 			afterDelete.visible && afterDelete.closes === 0, JSON.stringify(afterDelete));
 
+		// --- G: bubble-phase absorption + focus-outside dismissal (Safari/Scope) ---
+		// 1. Metadata declares @run-at document-start so our window capture
+		//    presentation registers before page scripts (e.g. ui-sdk's window
+		//    capture outside-press listener).
+		// 2. Bubble-phase listeners on document/window (click-away, geometry
+		//    checks, keyboard shortcuts) never see events from our chrome.
+		// 3. Focus-outside listeners (focusin capture, focusout relatedTarget)
+		//    see focus entering our chrome as still inside the host dialog, while
+		//    genuinely focusing a page control outside the dialog still closes it.
+		check('userscript declares @run-at document-start', /^\/\/\s*@run-at\s+document-start\b/m.test(SCRIPT));
+		await page.reload();
+		await page.evaluate(() => { window.__RF_TEST_MODE__ = true; });
+		await page.evaluate(SCRIPT);
+		await page.evaluate(() => {
+			const dlg = document.createElement('div');
+			dlg.id = 'ui-sdk-cl-54-content';
+			dlg.className = 'ia-account-dialog';
+			dlg.setAttribute('role', 'dialog');
+			dlg.setAttribute('popover', 'manual');
+			dlg.style.cssText = 'position:fixed;top:40px;left:320px;width:440px;height:300px;background:#fff;border:1px solid #dde3ea;border-radius:12px;padding:16px';
+			dlg.innerHTML = '<h2>Account &amp; profile</h2><button id="rf-acc-close" type="button">Close</button><input id="rf-acc-name" value="Alice">';
+			document.body.appendChild(dlg);
+			dlg.showPopover();
+			const outsideBtn = document.createElement('button');
+			outsideBtn.id = 'rf-outside-focusable';
+			outsideBtn.textContent = 'Outside';
+			outsideBtn.style.cssText = 'position:fixed;left:20px;bottom:20px';
+			document.body.appendChild(outsideBtn);
+
+			window.__rfBubbleSeen = [];
+			window.__rfFocusCloses = 0;
+			const closeDlg = () => { if (dlg.matches(':popover-open')) { dlg.hidePopover(); window.__rfFocusCloses++; } };
+			for (const type of ['pointerdown', 'mousedown', 'click', 'focusin', 'keydown', 'input']) {
+				document.addEventListener(type, (e) => { window.__rfBubbleSeen.push(type); });
+				window.addEventListener(type, (e) => { window.__rfBubbleSeen.push('win:' + type); });
+			}
+			// Focus-outside dismissal in both common forms: capture focusin and
+			// dialog-level focusout inspecting relatedTarget.
+			window.addEventListener('focusin', (e) => {
+				if (!dlg.contains(e.target) && !e.composedPath().includes(dlg)) closeDlg();
+			}, { capture: true });
+			dlg.addEventListener('focusout', (e) => {
+				if (e.relatedTarget && !dlg.contains(e.relatedTarget)) closeDlg();
+			});
+			document.getElementById('rf-acc-name').focus();
+		});
+		await page.keyboard.down('Alt');
+		chordKey = await chordModifier(page);
+		await page.keyboard.down(chordKey);
+		await chordClick('#ui-sdk-cl-54-content');
+		await page.keyboard.up(chordKey);
+		await page.keyboard.up('Alt');
+		await waitForPopover(page);
+		// Clear any bubble events from the chord keydown/keyup on the page before
+		// interacting with the popover itself.
+		await page.evaluate(() => { window.__rfBubbleSeen.length = 0; });
+		const ta4 = await page.evaluate(`(() => {
+			const p = ${POP}; const r = p.querySelector('.rf-popover-ta').getBoundingClientRect();
+			return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+		})()`);
+		await page.mouse.click(ta4.x, ta4.y);
+		await page.keyboard.type('absorbed');
+		await delay(200);
+		const afterAbsorb = await page.evaluate(`(() => ({
+			open: document.getElementById('ui-sdk-cl-54-content').matches(':popover-open'),
+			focusCloses: window.__rfFocusCloses,
+			bubbleSeen: [...window.__rfBubbleSeen],
+			editor: !!(${POP}),
+			value: ${POP}?.querySelector('.rf-popover-ta')?.value || '',
+		}))()`);
+		check('clicking and typing in the popover keeps focus-outside dialog open',
+			afterAbsorb.open && afterAbsorb.focusCloses === 0, JSON.stringify(afterAbsorb));
+		check('popover absorbs pointer/mouse/click/focusin/key/input from page bubble listeners',
+			afterAbsorb.bubbleSeen.length === 0, JSON.stringify(afterAbsorb.bubbleSeen));
+		check('popover received the typed text',
+			afterAbsorb.editor && afterAbsorb.value === 'absorbed', JSON.stringify(afterAbsorb));
+
+		// Focusing a genuine outside page control still dismisses the dialog.
+		await page.evaluate(() => { document.getElementById('rf-outside-focusable').focus(); });
+		await delay(100);
+		const afterRealFocusOut = await page.evaluate(() => ({
+			open: document.getElementById('ui-sdk-cl-54-content').matches(':popover-open'),
+			focusCloses: window.__rfFocusCloses,
+		}));
+		check('a genuine outside focus still dismisses the dialog',
+			!afterRealFocusOut.open && afterRealFocusOut.focusCloses === 1, JSON.stringify(afterRealFocusOut));
+
 		return finish();
 	});
 };
