@@ -176,6 +176,11 @@
 	const chromeRoots = new WeakMap();
 	const lastFocusedInner = new WeakMap();
 	const lastPointerInner = new WeakMap();
+	const lastDownInner = new WeakMap();
+	// Key events already forwarded to the ladder by the eat handler, so the
+	// FAB-root pass-through (which lets the event descend) does not run the
+	// ladder a second time natively.
+	const ladderForwarded = new WeakSet();
 	// When the last press that began in our chrome was eaten; a native
 	// dialog[closedby=any] light-dismiss triggered by that press fires a
 	// cancelable cancel event we can hold (see the cancel guard below).
@@ -215,12 +220,15 @@
 	// there from a page element, relatedTarget-wise): the original never
 	// reaches any page listener, and a confined clone is replayed on the real
 	// inner target below. Deliberately absent: input/beforeinput/change (see
-	// above) and scroll (the anchor wake listeners need it, and the panel
-	// scrolls by default action regardless of propagation).
+	// above), scroll (the anchor wake listeners need it, and the panel
+	// scrolls by default action regardless of propagation), and mousemove
+	// (the FAB pointer tracker and chord hover queue are document mousemove
+	// consumers that must keep tracking points over chrome; outside-press
+	// dismissers act on down/up/click/focusout, not move).
 	const EAT_TYPES = [
 		'pointerdown', 'pointerup', 'pointermove', 'pointerover', 'pointerout',
 		'pointerenter', 'pointerleave', 'pointercancel',
-		'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout',
+		'mousedown', 'mouseup', 'mouseover', 'mouseout',
 		'mouseenter', 'mouseleave',
 		'touchstart', 'touchend', 'touchmove', 'touchcancel',
 		'click', 'dblclick', 'auxclick', 'contextmenu', 'wheel',
@@ -367,7 +375,11 @@
 		return true;
 	}
 	function rfClone(e, target) {
-		const base = { bubbles: true, composed: false, cancelable: e.cancelable, view: e.view || window };
+		// Bubbling stays native except enter/leave: a trusted enter/leave
+		// fires a separate targeted event on every ancestor, so a bubbling
+		// confined clone replays those ancestor handlers (e.g. selection-row
+		// hover) exactly once without ever leaving the shadow root.
+		const base = { bubbles: e.bubbles || /enter|leave/.test(e.type), composed: false, cancelable: e.cancelable, view: e.view || window };
 		const mods = { altKey: !!e.altKey, ctrlKey: !!e.ctrlKey, metaKey: !!e.metaKey, shiftKey: !!e.shiftKey };
 		const mouse = {
 			...mods, clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY,
@@ -432,7 +444,20 @@
 			} catch { return null; }
 		};
 		const byPoint = hitAt(e.clientX, e.clientY);
-		if (byPoint) return byPoint;
+		if (byPoint) {
+			// Native click targets the common ancestor of the down/up targets;
+			// replaying on the release point alone would fire whichever
+			// control the pointer happens to end over (press-drag-release).
+			if (type === 'click' || type === 'dblclick' || type === 'auxclick') {
+				const downRec = lastDownInner.get(root);
+				if (downRec && downRec.target !== byPoint && downRec.target.isConnected && performance.now() - downRec.at < 1000) {
+					for (let n = byPoint; n && n.nodeType === 1; n = n.parentElement) {
+						if (n === downRec.target || n.contains?.(downRec.target)) return n;
+					}
+				}
+			}
+			return byPoint;
+		}
 		const touch = e.touches?.[0] || e.changedTouches?.[0] || e.targetTouches?.[0];
 		const byTouch = touch ? hitAt(touch.clientX, touch.clientY) : null;
 		if (byTouch) return byTouch;
@@ -453,9 +478,12 @@
 				|| type === 'pointerout' || type === 'pointerleave'
 				|| type === 'mouseout' || type === 'mouseleave')
 				&& !!(e.relatedTarget && isRfChrome(e.relatedTarget));
+			// Any keydown — page-origin included — clears the light-dismiss
+			// hold before the bail: a keyboard close request is never the
+			// press-induced dismiss the timestamp exists to hold.
+			if (type === 'keydown') rfLastPressAt = 0;
 			if (!own && !relOwn) return;
 			if (own && (type === 'pointerdown' || type === 'mousedown' || type === 'touchstart' || type === 'click')) rfLastPressAt = Date.now();
-			if (type === 'keydown') rfLastPressAt = 0;
 			// Forward our own window-level consumers of chrome-origin events;
 			// stopImmediatePropagation below would otherwise starve them. The
 			// popover drag, the Escape ladder, and the chord-release resets are
@@ -467,8 +495,11 @@
 				else if (drag && type === 'pointerup') { drag.up(e); dragForwarded = true; }
 				else if (drag && type === 'pointercancel') { drag.cancel(e); dragForwarded = true; }
 			} catch {}
-			if (type === 'keydown') { try { feedbackKeydown(e); } catch {} }
-			else if (type === 'keyup') { try { feedbackKeyup(e); } catch {} }
+			// Mark after forwarding: the guard in the ladder functions blocks
+			// only the later native re-invocation (FAB pass-through), never
+			// this forwarded call.
+			if (type === 'keydown') { try { feedbackKeydown(e); } catch {} try { ladderForwarded.add(e); } catch {} }
+			else if (type === 'keyup') { try { feedbackKeyup(e); } catch {} try { ladderForwarded.add(e); } catch {} }
 			if (type === 'focusin') { try { releaseChordFromFocusLoss(); } catch {} }
 			if (type === 'pointerdown') {
 				try { if (chordWasActive && !e.altKey && !e.metaKey && !e.ctrlKey) releaseChordFromFocusLoss(); } catch {}
@@ -1991,13 +2022,16 @@
 		// window-capture presentation has passed page capture listeners: in a
 		// closed shadow root, the capture-time snapshot omits inner shadow nodes,
 		// so leaving the shadowed properties in place breaks in-shadow delegation.
-		for (const type of HIJACK_TYPES) {
+		for (const type of EAT_TYPES) {
 			root.addEventListener(type, (e) => {
 				try { delete e.target; } catch {}
 				try { delete e.composedPath; } catch {}
 				for (const k of ['clientX', 'clientY', 'x', 'y', 'pageX', 'pageY', 'screenX', 'screenY']) { try { delete e[k]; } catch {} }
 			}, { capture: true });
 		}
+		root.addEventListener('pointerdown', (e) => {
+			try { const t = e.composedPath()[0]; if (t?.nodeType === 1) lastDownInner.set(root, { target: t, at: performance.now() }); } catch {}
+		}, true);
 		// Remember the last focused/hovered inner element per root so the
 		// eat-and-replay handler can recover leave/out targets whose pointer
 		// has already moved on (see rfInnerTarget).
@@ -5070,6 +5104,7 @@ ${COMMON_CSS}
 	// events to the ladder directly; its stopImmediatePropagation would
 	// otherwise starve this window listener.
 	function feedbackKeydown(e) {
+		if (ladderForwarded.has(e)) return;
 		// Option+Shift+R produces a composed character in `e.key` on macOS;
 		// `e.code` is layout- and modifier-independent.
 		if (e.altKey && e.shiftKey && (e.code === 'KeyR' || String(e.key).toLowerCase() === 'r')) {
@@ -5144,6 +5179,7 @@ ${COMMON_CSS}
 	addFeedbackListener('keydown', feedbackKeydown, true);
 
 	function feedbackKeyup(e) {
+		if (ladderForwarded.has(e)) return;
 		if (chordWasActive && !IS_CHORD(e)) {
 			chordWasActive = false;
 			syncChromeClickThrough();

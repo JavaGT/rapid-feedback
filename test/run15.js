@@ -623,6 +623,71 @@ module.exports = async function run() {
 		check('a genuine outside-page key still fires the containment rule',
 			!keyOut.open && keyOut.closes === 1, JSON.stringify(keyOut));
 
+		// --- M: mousemove over the FAB is not eaten (hover keeps it revealed) ---
+		// The FAB tracker and hover queue are document mousemove consumers;
+		// eating mousemove froze lastPointer outside the button and the grace
+		// timer concealed the FAB under the cursor. Corner-hover to reveal,
+		// rest the pointer on the button past the 1200ms grace, still revealed.
+		await page.reload();
+		await page.evaluate(() => { window.__RF_TEST_MODE__ = true; });
+		await page.evaluate(SCRIPT);
+		await page.evaluate(() => window.__SCOPE_FEEDBACK_API__.clear());
+		await page.mouse.move(1180, 780);
+		await delay(150);
+		const fabPt = await page.evaluate(() => {
+			for (const h of document.querySelectorAll('[data-rf-chrome]')) {
+				const b = h.shadowRoot?.querySelector('.rf-fab');
+				if (b) { const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, on: b.classList.contains('rf-fab-on') }; }
+			}
+			return null;
+		});
+		check('corner hover reveals the FAB with nothing saved', !!fabPt?.on, JSON.stringify(fabPt));
+		await page.mouse.move(fabPt.x, fabPt.y, { steps: 5 });
+		await delay(1600);
+		const fabStillOn = await page.evaluate(() => {
+			for (const h of document.querySelectorAll('[data-rf-chrome]')) {
+				const b = h.shadowRoot?.querySelector('.rf-fab');
+				if (b) return b.classList.contains('rf-fab-on');
+			}
+			return false;
+		});
+		check('resting on the FAB keeps it revealed past the grace period', fabStillOn === true, '');
+
+		// --- N: cancel guard holds only for the press that caused it ---
+		// A synthetic cancelable cancel on a dialog right after an RF press is
+		// held; once any keydown intervenes (here Escape in the panel, which
+		// also clears via the pre-bail reset), the next cancel proceeds.
+		await page.reload();
+		await page.evaluate(() => { window.__RF_TEST_MODE__ = true; });
+		await page.evaluate(SCRIPT);
+		await page.evaluate(() => {
+			const dlg = document.createElement('dialog');
+			dlg.id = 'rf-cancel-guard';
+			dlg.closedBy = 'any';
+			document.body.appendChild(dlg);
+			window.__rfGuardDlg = dlg;
+		});
+		await page.evaluate(() => window.__SCOPE_FEEDBACK_API__.openPanel());
+		await waitFor(page, PANEL_OPEN, { description: 'panel open for cancel guard test' });
+		const guardTa = await page.evaluate(PANEL_TA);
+		await page.mouse.click(guardTa.x, guardTa.y);
+		const held = await page.evaluate(() => {
+			const e = new Event('cancel', { cancelable: true, bubbles: true });
+			window.__rfGuardDlg.dispatchEvent(e);
+			return e.defaultPrevented;
+		});
+		check('a cancel right after an RF press is held', held === true, '');
+		const guardTa2 = await page.evaluate(PANEL_TA);
+		await page.mouse.click(guardTa2.x, guardTa2.y);
+		await page.keyboard.press('Escape');
+		await delay(150);
+		const proceeded = await page.evaluate(() => {
+			const e = new Event('cancel', { cancelable: true, bubbles: true });
+			window.__rfGuardDlg.dispatchEvent(e);
+			return e.defaultPrevented;
+		});
+		check('after a keydown the cancel hold is cleared (genuine cancel proceeds)', proceeded === false, '');
+
 		// Note: no dialog[closedby=any] section here — under a native
 		// showModal() dialog Chrome hit-testing puts the dialog backdrop
 		// above our top-layer panel host, so a press at panel coordinates
