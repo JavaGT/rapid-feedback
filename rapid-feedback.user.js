@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.37
+// @version      5.38
+// @note         v5.38: bounded locator candidates per target (stored at capture, evaluated at export, repairable from popover/panel — never auto-rebound) (#81)
 // @note         v5.37: export-only secret scan (free-text tokens redacted with counts, stored rows untouched) and a storage schemaVersion guard — newer-major data loads read-only/export-only, and unknown envelope/record fields survive saves (#81)
 // @note         v5.36: eat events that start inside Rapid Feedback chrome at window capture and replay a confined clone inside the shadow root — the host page hears nothing (no surface guessing, no coordinate or target lies needed), with the v5.35 presentation kept only as a fallback when a clone cannot be built or its inner target cannot be recovered; dialog[closedby=any] cancel is held when the causing press was in our chrome
 // @note         v5.35: absorb interactions inside the feedback popup and panel reliably over host modals — runs at document-start so window-capture handlers beat page scripts, covers focusin/focusout/blur focus-outside dismissers, restores native target/composedPath inside closed shadow roots, and stops UI events from bubbling out of chrome hosts
@@ -861,6 +862,35 @@
 		return shortChain;
 	}
 
+	// Bounded alternative selectors for one element (#81): stored at capture
+	// alongside the primary, evaluated at export, and offered as an explicit
+	// repair when the primary stops resolving. Candidates are CSS-only and
+	// unique at capture by construction; evaluation later decides whether
+	// they still are. Never generated from machine ids or utility classes.
+	function selectorCandidates(el, primary) {
+		if (!el || el.nodeType !== 1 || !primary) return null;
+		const out = [];
+		const seen = new Set([primary]);
+		const push = (kind, value) => {
+			if (!value || value.length > 320 || seen.has(value) || out.length >= 6) return;
+			try { if (!resolvesUniquely(value, el)) return; } catch { return; }
+			seen.add(value);
+			out.push({ kind, value, matches: 1 });
+		};
+		const tag = el.tagName.toLowerCase();
+		const attrParts = collectAttrs(el);
+		const testPart = attrParts.find(p => /^\[(?:data-testid|data-test|data-cy)=/.test(p));
+		if (testPart) push('testid', testPart);
+		if (isMeaningfulId(el.id)) push('id', '#' + cssIdent(el.id));
+		for (const part of attrParts) push('attr', tag + part);
+		if (attrParts.length > 1) push('leaf', tag + attrParts.join(''));
+		const segments = primary.split(' > ');
+		if (segments.length > 3) push('chain', segments.slice(-3).join(' > '));
+		const suffix = positionalSuffix(el);
+		if (suffix && !primary.endsWith(suffix)) push('positional', primary + suffix);
+		return out.length ? out : null;
+	}
+
 	function framePathFor(el) {
 		const path = [];
 		let doc = el.ownerDocument || document;
@@ -1299,20 +1329,50 @@
 	// One derivation of everything an export says about a record. Both builders
 	// are formatters over this view, so adding a field cannot update only one.
 	const WHERE_SEGMENTS_MEMBER = 4;
+	function countSelector(root, selector) {
+		try { return root.querySelectorAll(selector).length; } catch { return -1; }
+	}
+	// Per-ref resolution status (#81): ok | ambiguous | missing | frame-isolated.
+	// A frame path that no longer resolves to a same-origin document is isolated,
+	// never silently evaluated against the top document.
+	function refSelectorStatus(ref, framePath) {
+		const doc = frameDocumentFor(framePath);
+		if (Array.isArray(framePath) && framePath.length && !doc) return 'frame-isolated';
+		const n = ref?.selector ? countSelector(doc || document, ref.selector) : 0;
+		return n === 1 ? 'ok' : n > 1 ? 'ambiguous' : 'missing';
+	}
+	function refCandidates(ref, framePath) {
+		if (!Array.isArray(ref?.selectorCandidates) || !ref.selectorCandidates.length) return null;
+		const doc = frameDocumentFor(framePath);
+		const isolated = Array.isArray(framePath) && framePath.length && !doc;
+		const root = doc || document;
+		return ref.selectorCandidates.map(c => ({
+			kind: c.kind,
+			value: c.value,
+			matchesAtCapture: c.matches ?? null,
+			matchesNow: isolated ? null : countSelector(root, c.value),
+		}));
+	}
+	function candidateMdLines(candidates, status, indent) {
+		if (!candidates?.length || (status !== 'missing' && status !== 'ambiguous')) return [];
+		return candidates.map(c => indent + 'Candidate [' + c.kind + ']: ' + mdInline(c.value) +
+			' (matches now: ' + (c.matchesNow == null ? 'not evaluated' : c.matchesNow) + ')');
+	}
+
 	function annotationView(a) {
 		const src = a.source || null;
 		const editorUrl = src?.ref ? editorUrlFor(src.file, src.line, src.column) : null;
 		// Ambiguity belongs to the document the selector was captured in, not to
 		// whichever document happens to be current at export time.
-		const root = frameDocumentFor(a.framePath) || document;
-		let ambiguous = false;
-		if (a.selector) {
-			try { ambiguous = root.querySelectorAll(a.selector).length > 1; } catch {}
-		}
+		const selectorStatus = refSelectorStatus(a, a.framePath);
+		const ambiguous = selectorStatus === 'ambiguous';
+		const candidates = refCandidates(a, a.framePath);
 		const d = a.destination;
 		const memberViews = (a.targets || []).map(t => ({
 			label: compactRefLabel(t),
 			where: compactAncestorChain(t.selector, WHERE_SEGMENTS_MEMBER),
+			selectorStatus: refSelectorStatus(t, t.framePath),
+			candidates: refCandidates(t, t.framePath),
 			frame: compactFramePath(t.framePath),
 			sourceRef: t.source?.ref || null,
 			component: componentTrail(t.source),
@@ -1329,9 +1389,13 @@
 			component: componentTrail(src),
 			editorUrl,
 			ambiguous,
+			selectorStatus,
+			candidates,
 			looks: annotationLooks(a),
 			destination: d ? {
 				where: compactAncestorChain(d.selector, WHERE_SEGMENTS_MEMBER),
+				selectorStatus: refSelectorStatus(d, d.framePath),
+				candidates: refCandidates(d, d.framePath),
 				frame: compactFramePath(d.framePath),
 				sourceRef: d.source?.ref || null,
 				component: componentTrail(d.source),
@@ -1583,6 +1647,7 @@
 			id: stored ? storedId : (data.id || annotationId()),
 			ts: stored ? (Number.isFinite(data.ts) ? data.ts : 0) : (data.ts || Date.now()),
 			selector: data.selector || '(general)',
+			selectorCandidates: data.selectorCandidates || null,
 			framePath: Array.isArray(data.framePath) ? data.framePath : null,
 			tag: data.tag || 'general',
 			text: stripBidi(data.text || ''),
@@ -1654,6 +1719,7 @@
 			}
 			if (v.looks) lines.push('Looks: ' + mdInline(formatLooks(v.looks)));
 			if (v.ambiguous) lines.push('⚠ Selector matches multiple elements right now — it may drift');
+			lines.push(...candidateMdLines(v.candidates, v.selectorStatus, ''));
 			if (v.where) lines.push('Where: ' + (a.inShadowRoot ? '(inside shadow root of <' + mdInline(a.shadowHost || 'host') + '>) ' : '') + mdInline(v.where));
 			if (v.frame) lines.push('Frame: ' + v.frame);
 			if (a.rect) lines.push('Rect: ' + a.rect.width + '\u00d7' + a.rect.height);
@@ -1669,6 +1735,7 @@
 					if (dv.component) lines.push('  Component: ' + mdInline(dv.component));
 				}
 				if (dv.looks) lines.push('  Looks: ' + mdInline(formatLooks(dv.looks)));
+				lines.push(...candidateMdLines(dv.candidates, dv.selectorStatus, '  '));
 			}
 			// Every selected element is actionable, so each one gets its own line with
 			// the selector a developer would need — not just a label.
@@ -1691,6 +1758,7 @@
 						if (mv.editorUrl) lines.push('    Open: ' + mv.editorUrl);
 					}
 					if (mv.looks) lines.push('    Looks: ' + mdInline(formatLooks(mv.looks)));
+					lines.push(...candidateMdLines(mv.candidates, mv.selectorStatus, '    '));
 				});
 			}
 			if (a.adjustedStyles && Object.keys(a.adjustedStyles).length) {
@@ -1735,6 +1803,8 @@
 			adjustedStyles: a.adjustedStyles || null,
 			styleRestore: a.styleRestore || null,
 			selectorAmbiguous: v.ambiguous,
+			selectorStatus: v.selectorStatus || null,
+			selectorCandidates: v.candidates || null,
 			destination: a.destination ? {
 				selector: a.destination.selector,
 				framePath: a.destination.framePath || null,
@@ -1743,7 +1813,9 @@
 				a11y: a.destination.a11y,
 				source: sourceForJSON(a.destination.source),
 				looks: a.destination.looks || null,
-				where: v.destination.where || null
+				where: v.destination.where || null,
+				selectorStatus: v.destination.selectorStatus || null,
+				selectorCandidates: v.destination.candidates || null
 			} : null,
 			groupSize: v.members.length ? v.members.length + 1 : 1,
 			targets: a.targets ? a.targets.map((t, i) => ({
@@ -1753,6 +1825,8 @@
 				text: t.text || null,
 				a11y: t.a11y || null,
 				where: v.members[i].where || null,
+				selectorStatus: v.members[i].selectorStatus || null,
+				selectorCandidates: v.members[i].candidates || null,
 				rect: t.rect || null,
 				source: sourceForJSON(t.source),
 				editorUrl: v.members[i].editorUrl,
@@ -1830,9 +1904,20 @@
 	}
 	function isPlainObject(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 	function storedString(v) { return v == null ? undefined : stripBidi(typeof v === 'string' ? v : String(v)); }
+	const CANDIDATE_KINDS = new Set(['testid', 'id', 'attr', 'leaf', 'chain', 'positional']);
+	function sanitizeCandidates(v) {
+		if (!Array.isArray(v)) return null;
+		const out = [];
+		for (const c of v) {
+			if (out.length >= 6 || !isPlainObject(c) || !CANDIDATE_KINDS.has(c.kind)) continue;
+			if (typeof c.value !== 'string' || !c.value || c.value.length > 320) continue;
+			out.push({ kind: c.kind, value: stripBidi(c.value), matches: Number.isFinite(c.matches) ? Math.max(0, Math.round(c.matches)) : 0 });
+		}
+		return out.length ? out : null;
+	}
 	function sanitizeRefObject(t) {
 		if (!isPlainObject(t) || typeof t.selector !== 'string') return null;
-		return { ...t, selector: stripBidi(t.selector), framePath: sanitizeFramePath(t.framePath), tag: storedString(t.tag), text: storedString(t.text), href: storedString(t.href), placeholder: storedString(t.placeholder), name: storedString(t.name), domId: storedString(t.domId), a11y: isPlainObject(t.a11y) ? t.a11y : null, source: isPlainObject(t.source) ? t.source : null, looks: isPlainObject(t.looks) ? t.looks : null, rect: isPlainObject(t.rect) ? t.rect : null };
+		return { ...t, selector: stripBidi(t.selector), framePath: sanitizeFramePath(t.framePath), selectorCandidates: sanitizeCandidates(t.selectorCandidates), tag: storedString(t.tag), text: storedString(t.text), href: storedString(t.href), placeholder: storedString(t.placeholder), name: storedString(t.name), domId: storedString(t.domId), a11y: isPlainObject(t.a11y) ? t.a11y : null, source: isPlainObject(t.source) ? t.source : null, looks: isPlainObject(t.looks) ? t.looks : null, rect: isPlainObject(t.rect) ? t.rect : null };
 	}
 	function sanitizeFramePath(v) {
 		if (!Array.isArray(v)) return null;
@@ -1870,6 +1955,7 @@
 			if (f in out) out[f] = storedString(out[f]);
 		}
 		out.framePath = sanitizeFramePath(row.framePath);
+		out.selectorCandidates = sanitizeCandidates(row.selectorCandidates);
 		out.targets = Array.isArray(row.targets) ? row.targets.map(sanitizeRefObject).filter(Boolean) : null;
 		out.destination = isPlainObject(row.destination) ? sanitizeRefObject(row.destination) : null;
 		out.adjustedStyles = isPlainObject(row.adjustedStyles)
@@ -3193,6 +3279,29 @@ ${COMMON_CSS}
 					name.className = 'rf-sel-name';
 					name.textContent = '○ ' + compactRefLabel(ref) + ' (not found)';
 					name.title = ref.selector || 'Could not resolve selector';
+					// Repair (#81): a stored candidate that uniquely re-resolves under
+					// the same tag/text sanity as reopen is offered explicitly; the
+					// repaired selector joins the draft and persists only on Submit.
+					const repairCands = (ref.selectorCandidates || [])
+						.map(c => ({ c, el: resolveStoredMember({ ...ref, selector: c.value }) }))
+						.filter(x => x.el).slice(0, 3);
+					for (const { c, el } of repairCands) {
+						const repair = document.createElement('button');
+						repair.className = 'rf-sel-act';
+						repair.textContent = 'Repair';
+						repair.title = 'Use ' + c.kind + ' selector: ' + c.value;
+						repair.setAttribute('aria-label', 'Repair member selector with ' + c.kind + ' candidate');
+						repair.addEventListener('click', () => {
+							touchDraft();
+							// No ref mutation: Submit recaptures from the live element,
+							// so Cancel leaves the stored row exactly as it was.
+							missingMembers.splice(i, 1);
+							members.push(el);
+							syncSelection();
+							showToast('Selector repaired in draft');
+						});
+						row.appendChild(repair);
+					}
 					const del = document.createElement('button');
 					del.className = 'rf-sel-act';
 					del.textContent = '×';
@@ -3557,6 +3666,9 @@ ${COMMON_CSS}
 		// The non-primary members, frozen into the shape the export and storage use.
 		function memberRefs() {
 			const refs = members.slice(1).filter(m => m.isConnected).map(captureRef).concat(missingMembers);
+			// Candidate storage is capped per annotation: a large similar-set
+			// would multiply candidate bytes by group size for little repair value.
+			if (members.length > 10) for (const r of refs) r.selectorCandidates = null;
 			return refs.length ? refs : null;
 		}
 
@@ -3752,8 +3864,10 @@ ${COMMON_CSS}
 	// so labels/hints never have to parse values back out of an escaped selector.
 	function captureRef(el) {
 		const styles = getComputedStyles(el);
+		const selector = describeElement(el);
 		return {
-			selector: describeElement(el),
+			selector,
+			selectorCandidates: selectorCandidates(el, selector),
 			framePath: framePathFor(el),
 			tag: el.tagName.toLowerCase(),
 			text: stripBidi(getTextSnippet(el)),
@@ -4477,6 +4591,27 @@ ${COMMON_CSS}
 				revBtn.addEventListener('click', () => revertSavedTweaks(a));
 				right.appendChild(revBtn);
 			}
+			// Primary repair (#81): the popover cannot open on a lost primary, so
+			// the panel offers a stored candidate that uniquely re-resolves under
+			// the same tag/text sanity as reopen. Explicit click only.
+			if (a.url === location.href && a.selectorCandidates?.length && !resolveStoredMember(a)) {
+				const cand = a.selectorCandidates
+					.map(c => ({ c, el: resolveStoredMember({ ...a, selector: c.value }) }))
+					.find(x => x.el);
+				if (cand) {
+					const repairBtn = document.createElement('button');
+					repairBtn.className = 'rf-btn-icon';
+					repairBtn.textContent = 'Repair';
+					repairBtn.style.cssText = 'font-size:10px;width:auto;padding:0 6px';
+					repairBtn.title = 'Selector no longer resolves. Use ' + cand.c.kind + ' candidate: ' + cand.c.value;
+					repairBtn.setAttribute('aria-label', 'Repair selector with ' + cand.c.kind + ' candidate');
+					repairBtn.addEventListener('click', (e) => {
+						e.stopPropagation();
+						editAnnotationById(a.id, (row) => { row.selector = cand.c.value; }, 'Selector repaired');
+					});
+					right.appendChild(repairBtn);
+				}
+			}
 			const editBtn = document.createElement('button');
 			editBtn.className = 'rf-btn-icon';
 			editBtn.setAttribute('data-idx', String(i));
@@ -4901,13 +5036,15 @@ ${COMMON_CSS}
 	function capturableEl(el) {
 		const styles = getComputedStyles(el);
 		const shadowRoot = el.getRootNode?.();
+		const selector = describeElement(el);
 		const data = {
 			// A selector rooted inside a shadow tree cannot be resolved from the
 			// document; recording the host keeps the export honest about that.
 			inShadowRoot: !!shadowRoot?.host,
 			shadowHost: shadowRoot?.host?.tagName?.toLowerCase() || null,
 			piercedLayer: lastPiercedLayer ? (classNameOf(lastPiercedLayer).split(/\s+/)[0] || lastPiercedLayer.tagName.toLowerCase()) : null,
-			selector: describeElement(el),
+			selector,
+			selectorCandidates: selectorCandidates(el, selector),
 			framePath: framePathFor(el),
 			tag: el.tagName.toLowerCase(),
 			text: stripBidi(getTextSnippet(el)),
