@@ -2,9 +2,7 @@
 // wedge the anchor loop forever (bounded retry, key cleared, wake resets);
 // a target ResizeObserver wakes the suspended loop on silent size reflow;
 // drag ends cleanly on pointercancel with the grabbing state removed.
-const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone } = require('./common');
-
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
+const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone, delay } = require('./common');
 
 module.exports = async function run35() {
 	const { check, finish } = createReporter();

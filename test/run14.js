@@ -1,12 +1,9 @@
 // Regressions for the 2026-11-19 audit-fleet implementation: honest persistence,
 // snapshot-based draft guards, hostile chrome markers, touch and short viewports.
-const { POP, createReporter, withPage, waitForPopover } = require('./common');
+const { POP, createReporter, withPage, waitForPopover, STORAGE_KEY: KEY, HOSTS, PANEL } = require('./common');
 
-const KEY = 'scope_feedback_annotations';
-const HOSTS = `[...document.body.children, ...document.documentElement.children]`;
 const TOASTS = `(() => ${HOSTS}.filter(h => h.hasAttribute?.('data-rf-toast') && h.shadowRoot)
   .map(h => h.shadowRoot.textContent.trim()))()`;
-const PANEL = `${HOSTS}.find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
 
 module.exports = () => withPage(async (page) => {
 	const r = createReporter();

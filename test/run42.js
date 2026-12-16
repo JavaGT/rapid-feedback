@@ -2,19 +2,12 @@
 // sessionStorage (debounced + pagehide flush), survives reload behind the
 // FAB Recover-draft state (never auto-opened), and clears on Submit/Cut/
 // Cancel. Restored tweaks are form state only: never replayed onto the page.
-const fs = require('fs');
-const path = require('path');
-const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone } = require('./common');
-const SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'rapid-feedback.user.js'), 'utf8');
+const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone, SCRIPT, HOSTS, PANEL, FAB, delay } = require('./common');
 const DRAFT_KEY = 'scope_feedback_draft';
-const HOSTS = `[...document.body.children, ...document.documentElement.children]`;
-const PANEL = `${HOSTS}.find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
-const FAB = `(() => { for (const h of ${HOSTS}) { const b = h.shadowRoot?.querySelector('.rf-fab'); if (b) return b; } return null; })()`;
 const LIVE = `(() => { const h = ${HOSTS}.find(h => h.hasAttribute?.('data-rf-live') && h.shadowRoot);
   return h?.shadowRoot?.querySelector('[aria-live]')?.textContent || ''; })()`;
 const TOASTS = `(() => ${HOSTS}.filter(h => h.hasAttribute?.('data-rf-toast') && h.shadowRoot)
   .map(h => h.shadowRoot.textContent.trim()))()`;
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
 
 module.exports = async function run42() {
 	const { check, finish } = createReporter();

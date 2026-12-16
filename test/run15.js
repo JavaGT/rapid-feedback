@@ -2,12 +2,9 @@
 // (a click in the editor must not fire a page modal's outside-press/click-away),
 // and a chord target inside a top-layer modal must keep that target even when
 // the engine's elementsFromPoint omits top-layer content.
-const { POP, createReporter, withPage, waitFor, waitForPopover } = require('./common');
-const fs = require('fs');
+const { POP, createReporter, withPage, waitFor, waitForPopover, SCRIPT, delay } = require('./common');
 
-const SCRIPT = fs.readFileSync(__dirname + '/../rapid-feedback.user.js', 'utf8');
 const OUTLINE = `[...document.querySelectorAll('[data-rf-chrome]')].map(h => h.shadowRoot?.querySelector('[data-rf-outline]')).find(Boolean)`;
-const delay = ms => new Promise(r => setTimeout(r, ms));
 
 // Mirror the tool's platform detection so the chord fixture works in both the
 // Chrome and Firefox harness runs.
@@ -64,7 +61,7 @@ const MAKE_PLAIN_MODAL = ({ role }) => {
 const PANEL_TA = `(() => { for (const h of document.querySelectorAll('[data-rf-chrome]')) { const t = h.shadowRoot?.querySelector('.rf-panel-footer textarea'); if (t) { const r = t.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, value: t.value }; } } return null; })()`;
 const PANEL_OPEN = `[...document.querySelectorAll('[data-rf-chrome]')].some(h => h.shadowRoot?.querySelector('.rf-panel'))`;
 
-module.exports = async function run() {
+module.exports = async function run15() {
 	const { check, finish } = createReporter();
 	return withPage(async (page, chordClick) => {
 		let chordKey;

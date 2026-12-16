@@ -4,14 +4,12 @@
 // that delay or omit the popover `toggle` event never trigger that re-raise.
 // Suppressing the menu's toggle/close here simulates that engine, then asserts
 // showOutline still lifts the ring above the menu at chord time.
-const { createReporter, withPage } = require('./common');
-
-const wait = ms => new Promise(r => setTimeout(r, ms));
+const { createReporter, withPage, delay } = require('./common');
 
 module.exports = async function run17() {
 	const { check, finish } = createReporter();
 	return withPage(async (page) => {
-		await wait(100);
+		await delay(100);
 
 		const hover = sel => page.evaluate((sel) => {
 			const el = document.querySelector(sel);
@@ -23,7 +21,7 @@ module.exports = async function run17() {
 		}, sel);
 
 		await hover('#c1');
-		await wait(100);
+		await delay(100);
 
 		await page.evaluate(() => {
 			const menu = document.createElement('div');
@@ -34,12 +32,12 @@ module.exports = async function run17() {
 			document.body.appendChild(menu);
 			menu.showPopover();
 		});
-		await wait(50);
+		await delay(50);
 		check('menu popover is open in the top layer', await page.evaluate(() =>
 			document.getElementById('rf-menu').matches(':popover-open')));
 
 		await hover('#rf-menu-item');
-		await wait(100);
+		await delay(100);
 
 		const result = await page.evaluate(() => {
 			let host = null, outline = null;

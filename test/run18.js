@@ -4,9 +4,8 @@
 // position:fixed uses the layout viewport; the fixed-at-origin probe measures
 // that gap. Stub the probe to simulate the pinch offset and assert every
 // BCR-derived overlay lands on the target anyway.
-const { createReporter, withPage, waitFor, POP } = require('./common');
+const { createReporter, withPage, waitFor, POP, delay } = require('./common');
 
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
 const DX = 64, DY = 37;
 const near = (a, b, tolerance = 2) => Math.abs(a - b) <= tolerance;
 

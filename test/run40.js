@@ -1,10 +1,7 @@
 // #81 item 1: bounded locator candidates — generated at capture, evaluated at
 // export (ok/ambiguous/missing/frame-isolated), sanitized on hydrate, and
 // repaired only by explicit clicks (panel primary / popover missing member).
-const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone } = require('./common');
-const KEY = 'scope_feedback_annotations';
-const HOSTS = `[...document.body.children, ...document.documentElement.children]`;
-const PANEL = `${HOSTS}.find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
+const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone, STORAGE_KEY: KEY, HOSTS, PANEL } = require('./common');
 const TOASTS = `(() => ${HOSTS}.filter(h => h.hasAttribute?.('data-rf-toast') && h.shadowRoot)
   .map(h => h.shadowRoot.textContent.trim()))()`;
 

@@ -13,6 +13,13 @@ const EXECUTABLE = process.env.RAPID_FEEDBACK_EXECUTABLE || process.env.RAPID_FE
 const POP = `(() => { for (const h of [...document.body.children, ...document.documentElement.children]) { const p = h.shadowRoot?.querySelector('.rf-popover'); if (p) return p; } return null; })()`;
 // Selection markers live in a shadow root, so count them across all chrome roots.
 const MARKERS = `(() => { let n = 0; for (const h of [...document.body.children, ...document.documentElement.children]) n += h.shadowRoot?.querySelectorAll('.rf-marker').length || 0; return n; })()`;
+// Shared evaluate snippets and keys: suites used to re-define these verbatim
+// per file. HOSTS is the expression every chrome lookup starts from.
+const HOSTS = `[...document.body.children, ...document.documentElement.children]`;
+const PANEL = `${HOSTS}.find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
+const FABROOT = `${HOSTS}.find(h => h.shadowRoot?.querySelector('.rf-fab'))?.shadowRoot`;
+const FAB = `(() => { for (const h of ${HOSTS}) { const b = h.shadowRoot?.querySelector('.rf-fab'); if (b) return b; } return null; })()`;
+const STORAGE_KEY = 'scope_feedback_annotations'; // mirrors STORAGE_KEY in the userscript
 
 function createReporter() {
 	const results = [];
@@ -87,4 +94,4 @@ async function waitFor(page, pageExpr, { timeoutMs = 2000, intervalMs = 25, desc
 const waitForPopover = (page, opts) => waitFor(page, `!!(${POP})`, { description: 'popover open', ...opts });
 const waitForPopoverGone = (page, opts) => waitFor(page, `!(${POP})`, { description: 'popover closed', ...opts });
 
-module.exports = { POP, MARKERS, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone };
+module.exports = { POP, MARKERS, SCRIPT, STORAGE_KEY, HOSTS, PANEL, FABROOT, FAB, delay, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone };

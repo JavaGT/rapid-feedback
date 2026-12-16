@@ -1,10 +1,8 @@
 // v5.6: the tool's own chrome must never intercept a chord click or become an
 // annotation target, and a comment must stay editable from any page.
-const { POP, createReporter, withPage } = require('./common');
+const { POP, createReporter, withPage, SCRIPT, PANEL } = require('./common');
 
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
-
-module.exports = async function run() {
+module.exports = async function run5() {
 	const { check, finish } = createReporter();
 	return withPage(async (page, chordClick) => {
 		// Park a page element directly under the FAB's corner so the FAB covers it.
@@ -97,7 +95,7 @@ module.exports = async function run() {
 		});
 		await page.reload();
 		await page.evaluate(() => { window.__RF_TEST_MODE__ = true; });
-		await page.evaluate(require('fs').readFileSync(__dirname + '/../rapid-feedback.user.js', 'utf8'));
+		await page.evaluate(SCRIPT);
 		await page.evaluate(() => window.__SCOPE_FEEDBACK_API__.openPanel());
 		await new Promise(r => setTimeout(r, 200));
 		const loaded = await page.evaluate(() => window.__SCOPE_FEEDBACK_API__.annotations.length);

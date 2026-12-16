@@ -2,10 +2,7 @@
 // deliberate focus ring (Highlight) and the armed/active states visible; the
 // page direction propagates into shadow hosts so flex rows mirror on RTL
 // pages (physical placement/dock deliberately unchanged).
-const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone } = require('./common');
-
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
+const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone, PANEL, delay } = require('./common');
 
 module.exports = async function run37() {
 	const { check, finish } = createReporter();

@@ -1,9 +1,8 @@
 // Crux round-A fix (2026-12-11): a quota-failed popover Submit shows exactly
 // one composed error toast (cause + next step), not two stacked messages.
 // Generic save-failure toasts on other paths (delete etc.) are unchanged.
-const { POP, createReporter, withPage, waitForPopover } = require('./common');
+const { POP, createReporter, withPage, waitForPopover, delay } = require('./common');
 
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
 const TOASTS = `[...document.querySelectorAll('[data-rf-toast]')].map(h => h.shadowRoot?.textContent?.trim())`;
 
 module.exports = async function run27() {

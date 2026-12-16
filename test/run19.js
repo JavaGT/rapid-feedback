@@ -1,10 +1,8 @@
 // UX stability regressions: the popover must stay on screen and keep its side
 // when its own height changes, and focus must never fall to <body> after
 // keyboard-driven edits in the selection list, the panel, or Escape handling.
-const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone } = require('./common');
+const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone, STORAGE_KEY: KEY, PANEL, delay } = require('./common');
 
-const KEY = 'scope_feedback_annotations';
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
 const GEO = `(() => { const p = ${POP}; if (!p) return null;
 	const r = p.getBoundingClientRect();
 	const t = document.getElementById('c1').getBoundingClientRect();
@@ -17,7 +15,6 @@ const PANEL_ACTIVE = `(() => { for (const h of [...document.body.children, ...do
 		if (l) { const a = h.shadowRoot.activeElement;
 			return { tag: a?.tagName || null, cls: a?.className || null, text: (a?.textContent || '').trim(), cards: l.querySelectorAll('.rf-card').length }; }
 	} return null; })()`;
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
 
 module.exports = async function run19() {
 	const { check, finish } = createReporter();
