@@ -175,6 +175,10 @@ Pinned by: `test/run12.js`, `test/run22.js`, `test/run29.js`.
   narrow-panel concealment so resize grow-back restores it. A pending
   session draft (below) reuses the ↺ glyph as "Recover draft" — never a
   fourth job — and only when neither popover nor panel is open.
+- Construction is lazy: boot builds no FAB host; `revealFab` constructs it
+  on demand via `createFab`, so a page that never reveals the FAB pays no
+  shadow host or styles. The popover/panel close fallbacks reveal first,
+  which constructs it if this session never did.
 - Every reveal path arms the conceal grace (`scheduleConcealFab`); the
   timer re-checks focused/hovered/popover/pick/panel-open/annotations[]/
   draft-pending before concealing, and reschedules while focused or hovered.
