@@ -1,7 +1,9 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.38
+// @version      5.40
+// @note         v5.40: session draft recovery — a dirty popover draft mirrors to sessionStorage (debounced + pagehide flush) and reloads behind the FAB return state, never auto-opened; cleared on Submit/Cut/Cancel (#81)
+// @note         v5.39: pick/state aria-live announcements for transitions focus does not speak (fresh-open target, zoom/promote, selection counts, missing-on-reopen, pick cancel) (#81)
 // @note         v5.38: bounded locator candidates per target (stored at capture, evaluated at export, repairable from popover/panel — never auto-rebound) (#81)
 // @note         v5.37: export-only secret scan (free-text tokens redacted with counts, stored rows untouched) and a storage schemaVersion guard — newer-major data loads read-only/export-only, and unknown envelope/record fields survive saves (#81)
 // @note         v5.36: eat events that start inside Rapid Feedback chrome at window capture and replay a confined clone inside the shadow root — the host page hears nothing (no surface guessing, no coordinate or target lies needed), with the v5.35 presentation kept only as a fallback when a clone cannot be built or its inner target cannot be recovered; dialog[closedby=any] cancel is held when the causing press was in our chrome
@@ -2054,6 +2056,92 @@
 		}
 	}
 
+	// Session draft recovery (#81 item 2): a dirty popover draft is mirrored
+	// to sessionStorage (per-tab scratch state, never merged) so a reload or
+	// crash mid-comment is recoverable from the FAB — never auto-opened.
+	// Cleared on Submit/Cut/Cancel; a fresh popover supersedes a pending
+	// recovery. Style values restore as form state only: syncSelection does
+	// not replay uncommitted tweaks onto the page for a recovered draft.
+	const DRAFT_KEY = 'scope_feedback_draft';
+	const DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+	let draftPending = false;
+	let recoveredDraft = null;
+	let draftPersistHook = null;
+	let draftSaveTimer = null;
+	function clearStoredDraft() {
+		draftPending = false;
+		recoveredDraft = null;
+		try { sessionStorage.removeItem(DRAFT_KEY); } catch {}
+	}
+	function validateDraftShape(d) {
+		if (!isPlainObject(d) || d.v !== 1 || !Number.isFinite(d.ts) || Date.now() - d.ts > DRAFT_MAX_AGE_MS) return null;
+		if (typeof d.url !== 'string' || !d.url) return null;
+		const primary = sanitizeRefObject(d.primary);
+		if (!primary) return null;
+		const cleanRefList = (v) => Array.isArray(v) ? v.slice(0, 50).map(sanitizeRefObject).filter(Boolean) : [];
+		const cleanStyles = {};
+		if (isPlainObject(d.adjustedStyles)) {
+			for (const [k, v] of Object.entries(d.adjustedStyles)) {
+				if (Object.keys(cleanStyles).length >= 30 || typeof k !== 'string' || k.length > 64 || typeof v !== 'string' || v.length > 200) continue;
+				cleanStyles[k] = stripBidi(v);
+			}
+		}
+		return {
+			v: 1, ts: d.ts, url: safeUrl(d.url), primary,
+			members: cleanRefList(d.members), missingMembers: cleanRefList(d.missingMembers),
+			destination: sanitizeRefObject(d.destination),
+			comment: stripBidi(typeof d.comment === 'string' ? d.comment.slice(0, 20000) : ''),
+			category: stripBidi(typeof d.category === 'string' ? d.category.slice(0, 32) : 'general'),
+			adjustedStyles: cleanStyles,
+		};
+	}
+	function loadRecoveredDraft() {
+		draftPending = false;
+		recoveredDraft = null;
+		try {
+			const raw = sessionStorage.getItem(DRAFT_KEY);
+			if (!raw) return null;
+			const clean = validateDraftShape(JSON.parse(raw));
+			if (!clean || pageKey(clean.url) !== pageKey(location.href)) { clearStoredDraft(); return null; }
+			recoveredDraft = clean;
+			draftPending = true;
+			return clean;
+		} catch {
+			try { sessionStorage.removeItem(DRAFT_KEY); } catch {}
+			return null;
+		}
+	}
+	function writeStoredDraft(draft) {
+		try {
+			sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+			draftPending = true;
+		} catch {}
+	}
+	function restoreDraft() {
+		const draft = recoveredDraft || loadRecoveredDraft();
+		if (!draft) return;
+		const primaryEl = resolveStoredMember(draft.primary);
+		if (!primaryEl) {
+			showToast('Draft element is no longer on this page \u2014 open the panel to discard the draft', 'error');
+			openPanel();
+			return;
+		}
+		const found = [];
+		const missing = [];
+		for (const ref of draft.members) {
+			const el = resolveStoredMember(ref);
+			if (el) found.push(el); else missing.push(ref);
+		}
+		clearStoredDraft();
+		showPopover(primaryEl, capturableEl(primaryEl).data, {
+			comment: draft.comment, category: draft.category, adjustedStyles: draft.adjustedStyles,
+			destination: draft.destination, members: [primaryEl, ...found], missingMembers: missing,
+			recoveredDraft: true,
+		});
+		announceState('Recovered unsaved draft');
+		syncFabPresentation();
+	}
+
 	function load() {
 		let rawStored = null;
 		try { rawStored = localStorage.getItem(STORAGE_KEY); }
@@ -2492,6 +2580,34 @@ ${COMMON_CSS}
 		}, isError ? 6000 : 2000);
 	}
 
+	// Pick/state announcements (#81): one persistent polite live region for
+	// transitions no visible toast covers and focus movement does not speak —
+	// which element a fresh popover annotates, zoom/promote retargeting,
+	// selection-count changes, missing members on reopen, pick cancellation.
+	// Toasts still own save outcomes; this region never steals focus and
+	// never intercepts keys. Recreated lazily if its host is wiped.
+	let stateLiveEl = null;
+	let stateLiveHost = null;
+	function announceState(msg) {
+		try {
+			if (!stateLiveEl || !stateLiveHost?.isConnected) {
+				const { host, root } = createShadowRoot();
+				host.setAttribute('data-rf-live', '');
+				const el = document.createElement('div');
+				el.setAttribute('role', 'status');
+				el.setAttribute('aria-live', 'polite');
+				el.setAttribute('aria-atomic', 'true');
+				el.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap';
+				root.appendChild(el);
+				stateLiveHost = host;
+				stateLiveEl = el;
+			}
+			stateLiveEl.textContent = '';
+			void stateLiveEl.offsetHeight;
+			stateLiveEl.textContent = msg;
+		} catch {}
+	}
+
 	// --- FAB (shadow DOM) ---
 	// One button, three actions: its label and glyph must follow the state that
 	// determines what a click will actually do.
@@ -2519,8 +2635,8 @@ ${COMMON_CSS}
 			fabEl.btn.classList.add('rf-fab-on');
 			fabEl.btn.tabIndex = 0;
 		}
-		const icon = popoverEl ? '\u21ba' : panelOpen ? '\u2715' : '\u270f';
-		const label = popoverEl ? 'Return popover to target' : panelOpen ? 'Close feedback panel' : 'Open feedback panel';
+		const icon = popoverEl ? '\u21ba' : panelOpen ? '\u2715' : draftPending ? '\u21ba' : '\u270f';
+		const label = popoverEl ? 'Return popover to target' : panelOpen ? 'Close feedback panel' : draftPending ? 'Recover draft' : 'Open feedback panel';
 		fabEl.btn.textContent = icon;
 		fabEl.btn.setAttribute('aria-label', label);
 		fabEl.btn.title = label;
@@ -2559,6 +2675,7 @@ ${COMMON_CSS}
 			e.stopPropagation();
 			if (popoverEl) resetPopoverPosition();
 			else if (panelEl && panelEl.style.display !== 'none') closePanel();
+			else if (draftPending) restoreDraft();
 			else openPanel();
 		});
 		root.appendChild(btn);
@@ -2631,6 +2748,7 @@ ${COMMON_CSS}
 			if (fabEl?.root.activeElement === fabEl.btn) { scheduleConcealFab(); return; }
 			if (fabHovered()) { scheduleConcealFab(); return; }
 			if (hasAnnotations()) return;
+			if (draftPending) return;
 			if (popoverEl || pickMode || (panelEl && panelEl.style.display !== 'none')) return;
 			concealFab();
 		}, FAB_GRACE_MS);
@@ -2995,6 +3113,7 @@ ${COMMON_CSS}
 		popover.appendChild(dragHandle);
 
 		const adjustedStyles = { ...(initial?.adjustedStyles || {}) };
+		const suppressStyleReplay = !!initial?.recoveredDraft;
 		let zoomTarget = el;
 		// curData tracks whichever element the popover currently describes, so the
 		// header, the style defaults and the saved annotation never disagree.
@@ -3008,7 +3127,29 @@ ${COMMON_CSS}
 		// A deliberate draft mutation re-arms the two-stage Escape guard. Dirtiness
 		// itself is derived from an immutable opening snapshot, never from a latch,
 		// so undoing an action returns the draft to pristine.
-		const touchDraft = () => { draftEscSignature = null; };
+		let draftWroteHere = false;
+		const snapshotDraft = () => {
+			if (!draftDirty()) {
+				if (draftWroteHere) { clearStoredDraft(); draftWroteHere = false; }
+				return;
+			}
+			writeStoredDraft({
+				v: 1, ts: Date.now(), url: safeUrl(location.href),
+				primary: { ...curData },
+				members: members.slice(1).filter(m => m.isConnected).map(captureRef),
+				missingMembers: [...missingMembers],
+				destination: destData,
+				comment: ta.value, category: selCat, adjustedStyles: { ...adjustedStyles },
+			});
+			draftWroteHere = true;
+		};
+		const touchDraft = () => {
+			draftEscSignature = null;
+			clearTimeout(draftSaveTimer);
+			draftSaveTimer = setTimeout(() => { try { snapshotDraft(); } catch {} }, 300);
+		};
+		draftPersistHook = () => { try { snapshotDraft(); } catch {} };
+		if (!initial) clearStoredDraft();
 		let similarAdded = [];
 		if (!members.includes(el)) members.unshift(el);
 		// Assigned once the styles grid exists; zooming re-seeds it.
@@ -3145,7 +3286,7 @@ ${COMMON_CSS}
 			// elements across the chord and popover states.
 			setSelectionMarkers(members.slice(1), 1);
 			setStyleTargets(members);
-			for (const k in adjustedStyles) applyStyle(k, adjustedStyles[k], adjustedStyles);
+			if (!suppressStyleReplay) for (const k in adjustedStyles) applyStyle(k, adjustedStyles[k], adjustedStyles);
 			renderMembers();
 		}
 
@@ -3182,6 +3323,7 @@ ${COMMON_CSS}
 			refreshStyleInputs();
 			showOutline(next);
 			repositionTo(next);
+			announceState('Now targeting ' + compactLabel(next));
 		}
 
 		// renderMembers rebuilds the rows, destroying the button just clicked;
@@ -3264,7 +3406,11 @@ ${COMMON_CSS}
 						touchDraft();
 						members.splice(i, 1);
 						if (i === 0) setPrimary(members[0]);
-						else syncSelection();
+						else {
+							syncSelection();
+							const totalLeft = members.length + missingMembers.length;
+							announceState('Element removed, ' + totalLeft + (totalLeft === 1 ? ' element' : ' elements') + ' selected');
+						}
 						focusMemberControl(i);
 					});
 					row.appendChild(del);
@@ -3307,7 +3453,14 @@ ${COMMON_CSS}
 					del.textContent = '×';
 					del.title = 'Drop unresolvable member';
 					del.setAttribute('aria-label', 'Drop unresolvable member');
-					del.addEventListener('click', () => { touchDraft(); missingMembers.splice(i, 1); renderMembers(); focusMemberControl(members.length + i); });
+					del.addEventListener('click', () => {
+							touchDraft();
+							missingMembers.splice(i, 1);
+							renderMembers();
+							focusMemberControl(members.length + i);
+							const totalLeft = members.length + missingMembers.length;
+							announceState('Element removed, ' + totalLeft + (totalLeft === 1 ? ' element' : ' elements') + ' selected');
+						});
 					row.appendChild(name);
 					row.appendChild(del);
 					selList.appendChild(row);
@@ -3737,6 +3890,7 @@ ${COMMON_CSS}
 				else annotations.push(replacement);
 			}, { quietFail: true });
 			if (!saved) { showToast(savedReadOnly ? 'Not saved \u2014 saved data uses a newer format; update Rapid Feedback' : 'Not saved \u2014 storage full; export before closing', 'error'); return; }
+			clearStoredDraft();
 			keepStyles();
 			hidePopover();
 			showToast('Saved');
@@ -3773,7 +3927,7 @@ ${COMMON_CSS}
 			const ok = await copyText(toMarkdown([ann]));
 			// Identity guard: if this popover was replaced during the await, a
 			// late success must not hide the newer draft.
-			if (ok && popoverEl === hostAtCut) hidePopover();
+			if (ok && popoverEl === hostAtCut) { clearStoredDraft(); hidePopover(); }
 			else if (!ok) showToast('Copy failed — draft kept', 'error');
 		});
 		const submitBtn = document.createElement('button');
@@ -3790,6 +3944,9 @@ ${COMMON_CSS}
 			if (IS_SAVE_KEY(e)) { e.preventDefault(); submit(); }
 		});
 		ta.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.stopPropagation(); }, true);
+		// Typing is a deliberate draft mutation: schedule the session mirror.
+		// (Dirtiness itself stays fingerprint-derived; this only arms the save.)
+		ta.addEventListener('input', () => touchDraft());
 
 		root.appendChild(popover);
 		containTab(root, popover);
@@ -3813,6 +3970,13 @@ ${COMMON_CSS}
 		// Draws the markers, points live styles at the whole selection and re-applies
 		// any edits carried back from a pick mode.
 		syncSelection();
+		// State the selection cannot say for itself (#81): a fresh popover's
+		// target is otherwise only visual, and missing members are a status line.
+		if (missingMembers.length) {
+			announceState(members.length + ' of ' + (members.length + missingMembers.length) + ' elements still found');
+		} else if (!initial) {
+			announceState('Annotating ' + compactLabel(el));
+		}
 		// syncSelection can grow/shrink the popover (selection list, zoom row);
 		// re-place with the settled height before anyone sees it.
 		placePopoverAt(host, getFixedRect(el), popover.offsetHeight || 480, true);
@@ -3954,6 +4118,8 @@ ${COMMON_CSS}
 	}
 
 	function hidePopover() {
+		draftPersistHook = null;
+		clearTimeout(draftSaveTimer);
 		const editRefAtHide = activeEditRef;
 		if (drag) {
 			removeEventListener('pointermove', drag.move, true);
@@ -4029,6 +4195,7 @@ ${COMMON_CSS}
 	// Cancel/Esc: discard the draft AND the dragged position — an explicit
 	// "put everything back where it was" gesture.
 	function cancelPopover() {
+		clearStoredDraft();
 		dismissTransient('cancel', { resetOffset: true });
 	}
 
@@ -4502,6 +4669,28 @@ ${COMMON_CSS}
 		}
 		panelListSig = sig;
 		list.innerHTML = '';
+		if (draftPending) {
+			const bar = document.createElement('div');
+			bar.className = 'rf-draft-bar';
+			bar.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px 10px;margin-bottom:8px;background:#fff8e6;border:1px solid #e6c87a;border-radius:8px;font-size:12px;color:#5c4a12';
+			const barLabel = document.createElement('span');
+			barLabel.textContent = 'Recovered draft available';
+			barLabel.style.cssText = 'flex:1';
+			const discardBtn = document.createElement('button');
+			discardBtn.className = 'rf-btn';
+			discardBtn.textContent = 'Discard draft';
+			discardBtn.setAttribute('aria-label', 'Discard recovered draft');
+			discardBtn.addEventListener('click', () => {
+				clearStoredDraft();
+				panelListSig = null;
+				renderPanelList();
+				syncFabPresentation();
+				showToast('Draft discarded');
+			});
+			bar.appendChild(barLabel);
+			bar.appendChild(discardBtn);
+			list.appendChild(bar);
+		}
 		const rows = [];
 		for (let i = 0; i < annotations.length; i++) {
 			const a = annotations[i];
@@ -4788,9 +4977,11 @@ ${COMMON_CSS}
 			if (result) draft.members = [...(draft.members || [sourceEl]), result];
 			showPopover(sourceEl, sourceData, draft);
 			if (result) showToast('Added to selection');
+			else announceState('Picking cancelled');
 		} else {
 			showPopover(sourceEl, sourceData, { ...draft, destination: result || draft.destination });
 			if (result) showToast('Destination set');
+			else announceState('Destination picking cancelled');
 		}
 	}
 
@@ -5619,6 +5810,9 @@ ${COMMON_CSS}
 	addEventListener('beforeunload', (e) => {
 		if (draftDirty() || panelQuickDirty()) { e.preventDefault(); e.returnValue = ''; }
 	});
+	// Flush the session draft snapshot on the way out so a reload/crash keeps
+	// the recoverable copy current (the debounce alone would lose the tail).
+	addEventListener('pagehide', () => { try { draftPersistHook?.(); } catch {} });
 	// When a page top-layer element closes or toggles, re-raise our hosts so they
 	// stay above whatever is left in the top layer. Our own hide+show fires these
 	// events too — ignoring them is what stops a re-raise from re-raising itself.
@@ -5664,6 +5858,8 @@ ${COMMON_CSS}
 		if (IS_TOP_FRAME) scanFeedbackFrames(document);
 		createFab();
 		if (hasAnnotations()) revealFab();
+		loadRecoveredDraft();
+		if (draftPending) revealFab();
 	}
 	if (document.readyState === 'loading' || !document.documentElement) {
 		document.addEventListener('DOMContentLoaded', bootDom, { once: true });

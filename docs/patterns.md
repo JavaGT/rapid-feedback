@@ -34,8 +34,19 @@ and tests win — and the disagreement is a bug to file, not to work around.
   page targets. This is **containment, not modality**: both surfaces are
   deliberately pointer-non-modal and neither claims `aria-modal`.
 - Every internal `focus()` uses `{preventScroll: true}`.
+- State announcements (`announceState`, #81): one persistent polite live
+  region (`data-rf-live` host, recreated lazily if wiped) speaks transitions
+  focus movement does not: fresh-popover target (`Annotating …`), zoom/
+  promote/primary-removal retargeting (`Now targeting …`, via `setPrimary`),
+  non-primary member removal counts, missing-members-on-reopen
+  (`N of M elements still found`), and pick cancellation. It never moves
+  focus, never intercepts keys, and does not duplicate toasts (save
+  outcomes, pick-add and destination-set confirmations remain visual
+  toasts with their own `role=status`/`alert`). The pick banner keeps its
+  own `role=status` entry announcement.
 - Pinned by: `test/run19.js`, `test/run20.js`, `test/run21.js`,
-  `test/run25.js`, `test/run30.js`, `test/run33.js`.
+  `test/run25.js`, `test/run30.js`, `test/run33.js`, `test/run41.js`
+  (live-region announcements).
 
 ## Host-modal event absorption (eat-and-replay)
 
@@ -126,15 +137,18 @@ Pinned by: `test/run12.js`, `test/run22.js`, `test/run29.js`.
   concealed instead at ≤444px while panel open), return popover (↺).
   `syncFabPresentation` derives glyph/label/offset from live state;
   `fabRevealed` records the revealed state independently of the
-  narrow-panel concealment so resize grow-back restores it.
+  narrow-panel concealment so resize grow-back restores it. A pending
+  session draft (below) reuses the ↺ glyph as "Recover draft" — never a
+  fourth job — and only when neither popover nor panel is open.
 - Every reveal path arms the conceal grace (`scheduleConcealFab`); the
-  timer re-checks focused/hovered/popover/pick/panel-open/annotations[]
-  before concealing, and reschedules while focused or hovered.
+  timer re-checks focused/hovered/popover/pick/panel-open/annotations[]/
+  draft-pending before concealing, and reschedules while focused or hovered.
 - Reveal paths: chord hold, bottom-right corner hover, annotations-present
-  at boot, long-press annotation, close fallbacks (panel/popover), resize
-  restore. Concealed means `visibility:hidden` + `tabIndex=-1` — never a
-  tab stop, never hit-testable.
-- Pinned by: `test/run20.js`, `test/run25.js`, `test/run28.js`, `test/run34.js`.
+  at boot, recovered-draft at boot, long-press annotation, close fallbacks
+  (panel/popover), resize restore. Concealed means `visibility:hidden` +
+  `tabIndex=-1` — never a tab stop, never hit-testable.
+- Pinned by: `test/run20.js`, `test/run25.js`, `test/run28.js`, `test/run34.js`,
+  `test/run42.js` (draft FAB state).
 
 ## Data contracts
 
@@ -186,6 +200,22 @@ Pinned by: `test/run12.js`, `test/run22.js`, `test/run29.js`.
   auto-rebinds. JSON carries `selectorStatus`/`selectorCandidates` (with
   `matchesNow`) per primary/member/destination; MD lists candidates only
   when the primary selector is missing/ambiguous.
+- Session draft recovery (`scope_feedback_draft` in `sessionStorage`,
+  per-tab scratch — never merged, never the annotation envelope): a dirty
+  popover draft (`draftDirty()`) snapshots debounced from `touchDraft` and
+  flushed on `pagehide` (`draftPersistHook`, nulled in `hidePopover`);
+  validated on load (`validateDraftShape`: v/ts/url/refs/styles caps,
+  `pageKey` must match the current page, 24h age cap). Boot never
+  auto-opens: the FAB shows Recover-draft state and the panel shows a
+  discard bar. Restore re-resolves refs (`resolveStoredMember`); an
+  unresolvable primary toasts and opens the panel instead. Cleared on
+  Submit/Cut/Cancel and when a fresh popover supersedes it; reverting to
+  pristine clears only a snapshot written by the same popover.
+  `adjustedStyles` restores as form state — `syncSelection` does not replay
+  tweaks onto the page for a recovered draft (`suppressStyleReplay`) — and
+  recovery submits as a new annotation (no edit identity is stored).
+  Panel quick-draft text is not covered.
 - Pinned by: `test/run12.js`, `test/run23.js`, `test/run26.js` (style
   validation), `test/run31.js`, `test/run39.js` (secret scan, schema guard,
-  unknown-field preservation), `test/run40.js` (locator candidates/repair).
+  unknown-field preservation), `test/run40.js` (locator candidates/repair),
+  `test/run42.js` (session draft recovery).
