@@ -86,6 +86,41 @@ and tests win — and the disagreement is a bug to file, not to work around.
   `dialog[closedby=any]` cancel guard covers presses that do land).
 - Pinned by: `test/run15.js` H–K, `test/run12.js` (Escape eaten).
 
+## Mobile / touch (coarse-pointer gated)
+
+- Every mobile behaviour below is gated on `matchMedia('(pointer: coarse)')`
+  (`isCoarsePointer()`); fine-pointer contracts above are unchanged. A
+  concealed FAB has no touch reveal path, so on coarse pointers it starts
+  revealed and `scheduleConcealFab` reschedules instead of concealing until
+  the first annotation on the origin; a one-time hint toast
+  (`rf_coarse_hint_v1`) advertises tap-to-aim and long-press.
+- Placement authority is `viewportBox()`: `visualViewport` only at
+  `scale ≈ 1` (the keyboard case), else the layout viewport (pinch).
+  Popover/panel/drag clamps and the anchor key use it; the panel height
+  tracks it via `--rf-vh`. On coarse pointers the popover is capped at
+  `60dvh` so below/above branches win instead of covering the target.
+- No textarea (or panel-close) autofocus on coarse pointers — the keyboard
+  opens only when the user taps a field, so target verification happens
+  first. Focus parking on close is unchanged.
+- Long-press semantics are pinned (550ms / 12px / second-finger cancel,
+  synthetic-click suppression) and stand down during pick/chord. Mid-hold
+  at 250ms the would-be target previews (`showOutline`, Android vibrate);
+  `contextmenu` is eaten while a hold is pending, and a successful hold
+  clears the native selection. `touch-action:manipulation` on chrome
+  hosts stops double-tap zoom over our own surfaces.
+- Picking on coarse is two-tap: first tap previews, second tap on the same
+  element commits (banner tap still cancels). The `annotate` pick kind is
+  the touch-first entry from the panel empty state's Add-feedback button;
+  cancelling it reopens the panel. A dirty draft's Cancel button is
+  two-tap-to-discard on coarse (armed pattern); the Escape ladder is
+  unchanged. Coarse targets are 36–44px and panel header/footer carry
+  safe-area padding.
+- Deferred (need on-device validation): bottom-sheet popover layout
+  (the 60dvh cap was chosen over forking placement), Android Back-button
+  dismissal (history-sentinel interacts with the route guard), and
+  bottom-sheet/aim-mode promotion over long-press as the primary gesture.
+- Pinned by: `test/run38.js`, `test/run34.js`, `test/run14.js`.
+
 ## Escape ladder
 
 Order: pick mode → inline panel edit (when the event is in it) → dirty
