@@ -1,15 +1,10 @@
 // Regressions for the hostile-review fixes (storage, copy safety, honest saves,
 // exports, selectors, drafts, API gating). Clipboard/storage are stubbed in page
 // context — no real clipboard permissions or second browser context needed.
-const fs = require('fs');
 const path = require('path');
-const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone } = require('./common');
-const SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'rapid-feedback.user.js'), 'utf8');
-const KEY = 'scope_feedback_annotations';
-const HOSTS = `[...document.body.children, ...document.documentElement.children]`;
+const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone, SCRIPT, STORAGE_KEY: KEY, HOSTS, PANEL } = require('./common');
 const TOASTS = `(() => ${HOSTS}.filter(h => h.hasAttribute?.('data-rf-toast') && h.shadowRoot)
   .map(h => h.shadowRoot.textContent.trim()))()`;
-const PANEL = `${HOSTS}.find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
 module.exports = async function run12() {
 	const { check, finish } = createReporter();
 	return withPage(async (page, chordClick) => {

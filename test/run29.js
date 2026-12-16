@@ -2,11 +2,8 @@
 // the displayed comment to the saved text, and external removal of the
 // target does not make a pristine popover demand two Escapes (user-made
 // membership edits still do).
-const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone } = require('./common');
+const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone, STORAGE_KEY: KEY, PANEL, delay } = require('./common');
 
-const KEY = 'scope_feedback_annotations';
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
 const TOASTS = `[...document.querySelectorAll('[data-rf-toast]')].map(h => h.shadowRoot?.textContent?.trim())`;
 
 module.exports = async function run29() {

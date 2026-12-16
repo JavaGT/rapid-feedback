@@ -1,12 +1,8 @@
 // Crux run fixes (2026-12-11): transactional commit rollback under storage
 // failure, narrow-viewport FAB return on panel close, and single correctly
 // worded clipboard-failure toasts owned by each caller.
-const { POP, createReporter, withPage, waitForPopoverGone } = require('./common');
+const { POP, createReporter, withPage, waitForPopoverGone, STORAGE_KEY: KEY, PANEL, FABROOT, delay } = require('./common');
 
-const KEY = 'scope_feedback_annotations';
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
-const FABROOT = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-fab'))?.shadowRoot`;
 const TOASTS = `[...document.querySelectorAll('[data-rf-toast]')].map(h => h.shadowRoot?.textContent?.trim())`;
 
 module.exports = async function run23() {

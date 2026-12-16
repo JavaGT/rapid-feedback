@@ -1,11 +1,7 @@
 // Seaglass run fixes (2026-12-11): Escape layering between the inline editor,
 // the popover, and the panel quick draft; inline Ctrl+Enter focus restore;
 // fresh-load first chord must not count as a double-tap.
-const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone } = require('./common');
-
-const KEY = 'scope_feedback_annotations';
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
+const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone, STORAGE_KEY: KEY, PANEL, delay } = require('./common');
 
 module.exports = async function run22() {
 	const { check, finish } = createReporter();

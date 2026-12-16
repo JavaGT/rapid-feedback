@@ -4,9 +4,7 @@
 // positioning when that element is a containing block for fixed children
 // (transform/translate/filter, Safari's dialog handling); v5.23 gives each of our
 // hosts its own top-layer popover instead.
-const { createReporter, withPage, waitFor } = require('./common');
-
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
+const { createReporter, withPage, waitFor, delay } = require('./common');
 
 const SNAPSHOT = `(() => {
   const target = document.querySelector('#rf-target');

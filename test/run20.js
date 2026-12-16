@@ -3,11 +3,8 @@
 // drag focus parking, inline-edit Escape cancel, zoom disabled affordance,
 // primary-hint visibility, panel open focus, sort scroll reset, header
 // count under filter, and mouse-corner FAB reveal.
-const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone } = require('./common');
+const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone, STORAGE_KEY: KEY, PANEL, delay } = require('./common');
 
-const KEY = 'scope_feedback_annotations';
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
 const popActive = () => page.evaluate(`(() => { const p = ${POP}; if (!p) return null; const a = p.getRootNode().host.shadowRoot?.activeElement; return a ? { tag: a.tagName, cls: a.className || '', text: (a.textContent || '').trim() } : null; })()`);
 
 let pageRef = null;

@@ -4,10 +4,8 @@
 // repeats "click", and clicking the pick banner cancels the pick instead of
 // picking whatever sits underneath it. (The quota double-toast SubQ noted is
 // collapsed to one composed message in the Crux round-A fix; see run27.)
-const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone, waitFor } = require('./common');
+const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone, waitFor, PANEL, delay } = require('./common');
 
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
 const TOASTS = `[...document.querySelectorAll('[data-rf-toast]')].map(h => h.shadowRoot?.textContent?.trim())`;
 
 module.exports = async function run24() {

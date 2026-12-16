@@ -2,11 +2,7 @@
 // load and reconcile, export-time credential stripping (incl. fragment/
 // userinfo/route), markdown first-line+bidi sanitisation, flush-by-stable-id,
 // Cut All version guard, and popover Cut continuation identity.
-const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone } = require('./common');
-
-const KEY = 'scope_feedback_annotations';
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
+const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone, STORAGE_KEY: KEY, PANEL, delay } = require('./common');
 
 module.exports = async function run31() {
 	const { check, finish } = createReporter();

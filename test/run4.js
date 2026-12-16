@@ -1,13 +1,11 @@
 // Edge cases around "Select similar": non-HTML elements, and undo when the user
 // promoted one of the added siblings to primary.
-const fs = require('fs');
 const path = require('path');
-const { POP, createReporter, withPage } = require('./common');
+const { POP, createReporter, withPage, SCRIPT } = require('./common');
 
-const SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'rapid-feedback.user.js'), 'utf8');
 const clickSimilar = `(() => { const p = ${POP}; [...p.querySelectorAll('.rf-btn-sm')].find(b => /similar/i.test(b.textContent)).click(); })()`;
 
-module.exports = async function run() {
+module.exports = async function run4() {
 	const { check, finish } = createReporter();
 	return withPage(async (page) => {
 		const errors = [];

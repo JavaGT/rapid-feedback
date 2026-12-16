@@ -2,11 +2,8 @@
 // as assertive errors that outlive the default 2s, while successes remain
 // polite status messages. Pause-on-hover is deliberately not offered (toasts
 // stay click-through; a hover pause would need keyboard reachability too).
-const { createReporter, withPage } = require('./common');
+const { createReporter, withPage, STORAGE_KEY: KEY, delay } = require('./common');
 
-const KEY = 'scope_feedback_annotations';
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
 const TOAST_BY_ROLE = (role) => `[...document.querySelectorAll('[data-rf-toast]')].map(h => h.shadowRoot?.querySelector('[role="${role}"]')?.textContent?.trim()).filter(Boolean)`;
 
 module.exports = async function run36() {

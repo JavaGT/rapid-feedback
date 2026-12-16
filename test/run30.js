@@ -2,10 +2,7 @@
 // focusable predecessor (chord click on a non-focusable element) lands focus
 // on the FAB instead of dropping it on <body> — mirroring closePanel. A real
 // predecessor still wins over the FAB fallback.
-const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone } = require('./common');
-
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
-const FABROOT = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-fab'))?.shadowRoot`;
+const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone, FABROOT, delay } = require('./common');
 
 module.exports = async function run30() {
 	const { check, finish } = createReporter();
