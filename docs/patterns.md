@@ -37,6 +37,44 @@ and tests win — and the disagreement is a bug to file, not to work around.
 - Pinned by: `test/run19.js`, `test/run20.js`, `test/run21.js`,
   `test/run25.js`, `test/run30.js`, `test/run33.js`.
 
+## Host-modal event absorption (eat-and-replay)
+
+- An event that begins inside RF chrome — or a focus/pointer leave-out
+  shape landing in chrome (`relatedTarget` in chrome) — is stopped at
+  window capture with `stopImmediatePropagation` before any page listener
+  (capture or bubble, any node) can run, and a confined clone
+  (`composed: false`) is replayed on the real inner target so RF's own
+  in-shadow handlers fire exactly once. The host page hears nothing: no
+  surface detection, target/path, or coordinate presentation is needed.
+- Inner-target recovery (closed roots expose only the host at window
+  level): `composedPath()[0]` when it is an inner chrome node, else the
+  retained root's hit test (`elementsFromPoint`), `activeElement`, or the
+  last focused/hovered inner element stashes (`chromeRoots`,
+  `lastFocusedInner`, `lastPointerInner`).
+- Window-level RF consumers of chrome-origin events are forwarded the
+  original by hand (stopImmediatePropagation would starve them): popover
+  drag (`drag.move/up/cancel`), the Escape ladder (`feedbackKeydown`),
+  chord key-up (`feedbackKeyup`), chord focus-loss resets, anchor wake.
+  Everything else on window already bails on chrome events.
+- Originals are stopped, not prevented, so defaults (typing, focus) apply;
+  a veto from the ladder or the clone (Tab containment, save keys, Escape)
+  is mirrored onto the original. A ladder-killed key event withholds the
+  clone, matching the old starved-handler flow.
+- Fallback only: when the inner target is unrecoverable or clone
+  construction fails, the event descends under the v5.35 presentation
+  (fake path/target/coords — `presentAsInsideHost`), restored inside the
+  shadow root. `input`/`beforeinput`/`change` are never eaten (a pre-
+  default clone would read a stale value) and rely on host bubble
+  absorption; `scroll` is never eaten.
+- Keyboard on the FAB button passes through when the ladder did not act
+  (page-level parking, e.g. genuine Escape to a host dialog).
+- Residuals: window listeners registered before document-start injection;
+  native `[popover=auto]` UA light-dismiss (not cancelable); under a
+  native `showModal()` dialog Chrome hit-testing puts the backdrop above
+  the top-layer panel host, so presses there never reach chrome (the
+  `dialog[closedby=any]` cancel guard covers presses that do land).
+- Pinned by: `test/run15.js` H–K, `test/run12.js` (Escape eaten).
+
 ## Escape ladder
 
 Order: pick mode → inline panel edit (when the event is in it) → dirty

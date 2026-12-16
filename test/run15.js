@@ -421,6 +421,280 @@ module.exports = async function run() {
 		check('a genuine outside focus still dismisses the dialog',
 			!afterRealFocusOut.open && afterRealFocusOut.focusCloses === 1, JSON.stringify(afterRealFocusOut));
 
+		// --- H: eat-and-replay — a geometry-only capture dismisser hears nothing ---
+		// The host rule judges purely by coordinates (no target/path gate): the
+		// v5.35 presentation could not fool it because clientX/Y stayed real.
+		// Eat-and-replay stops the press at window capture, so this listener
+		// never runs for chrome presses; genuine page presses still dismiss.
+		await page.reload();
+		await page.evaluate(() => { window.__RF_TEST_MODE__ = true; });
+		await page.evaluate(SCRIPT);
+		await page.evaluate(() => {
+			const m = document.createElement('div');
+			m.id = 'rf-geo-modal';
+			m.setAttribute('role', 'dialog');
+			m.style.cssText = 'position:fixed;top:70px;left:30px;width:280px;height:180px;background:#fff;border:1px solid #999;padding:16px;z-index:50';
+			m.innerHTML = '<h2 id="rf-geo-head">Geo</h2><input id="rf-geo-input">';
+			document.body.appendChild(m);
+			window.__rfGeoCloses = 0;
+			window.addEventListener('pointerdown', (e) => {
+				const r = m.getBoundingClientRect();
+				const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+				if (!inside) { window.__rfGeoCloses++; m.style.display = 'none'; }
+			}, true);
+		});
+		await page.evaluate(() => window.__SCOPE_FEEDBACK_API__.openPanel());
+		await waitFor(page, PANEL_OPEN, { description: 'panel open for geometry test' });
+		const geoTa = await page.evaluate(PANEL_TA);
+		const geoOutsideRect = await page.evaluate((p) => {
+			const r = document.getElementById('rf-geo-modal').getBoundingClientRect();
+			return p.x < r.left || p.x > r.right || p.y < r.top || p.y > r.bottom;
+		}, geoTa);
+		check('geometry fixture: panel click point is outside the modal rect', geoOutsideRect === true, JSON.stringify(geoTa));
+		await page.mouse.click(geoTa.x, geoTa.y);
+		await page.keyboard.type('geo draft');
+		await delay(200);
+		const geoAfter = await page.evaluate(() => ({
+			open: document.getElementById('rf-geo-modal').style.display !== 'none',
+			closes: window.__rfGeoCloses,
+		}));
+		const geoTaAfter = await page.evaluate(PANEL_TA);
+		check('a panel click does not dismiss a geometry-only outside-press modal',
+			geoAfter.open && geoAfter.closes === 0, JSON.stringify(geoAfter));
+		check('the panel keeps focus and the typed text with the press eaten',
+			!!(geoTaAfter && geoTaAfter.value === 'geo draft'), JSON.stringify(geoTaAfter));
+		const geoHit = await page.evaluate(() => {
+			const el = document.elementFromPoint(10, 780);
+			return { rf: !!(el && el.closest && el.closest('[data-rf-chrome]')), tag: el && el.tagName };
+		});
+		await page.mouse.click(10, 780);
+		await delay(200);
+		const geoOut = await page.evaluate(() => ({
+			open: document.getElementById('rf-geo-modal').style.display !== 'none',
+			closes: window.__rfGeoCloses,
+		}));
+		check('geometry fixture: (10,780) is page, not RF chrome', geoHit.rf === false, JSON.stringify(geoHit));
+		check('a genuine outside press still dismisses the geometry modal',
+			!geoOut.open && geoOut.closes === 1, JSON.stringify(geoOut));
+
+		// --- I: eat-and-replay needs no surface at all (hashed-name modal + panel) ---
+		// No role, no modal-ish name, no chord anchor: the old presentation
+		// found no surface and bailed. Eating the press needs no detection.
+		await page.reload();
+		await page.evaluate(() => { window.__RF_TEST_MODE__ = true; });
+		await page.evaluate(SCRIPT);
+		await page.evaluate(() => {
+			const backdrop = document.createElement('div');
+			backdrop.id = 'app-portal';
+			backdrop.className = 'css-1q2w3e';
+			backdrop.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:50';
+			const panel = document.createElement('div');
+			panel.className = 'css-9z8y7x';
+			panel.style.cssText = 'position:fixed;top:120px;left:320px;width:560px;height:300px;margin:0;padding:18px 20px;background:#fff;border:1px solid #999';
+			panel.innerHTML = '<div style="height:52px">Plain panel</div>';
+			backdrop.appendChild(panel);
+			document.body.appendChild(backdrop);
+			window.__rfHashCloses = 0;
+			const close = () => { if (backdrop.style.display !== 'none') { window.__rfHashCloses++; backdrop.style.display = 'none'; } };
+			window.addEventListener('pointerdown', (e) => { if (!panel.contains(e.target)) close(); }, true);
+			window.addEventListener('mousedown', (e) => { if (!e.composedPath().includes(panel)) close(); }, true);
+			document.addEventListener('click', (e) => { if (!e.composedPath().includes(backdrop)) close(); }, true);
+		});
+		await page.evaluate(() => window.__SCOPE_FEEDBACK_API__.openPanel());
+		await waitFor(page, PANEL_OPEN, { description: 'panel open for hashed modal test' });
+		const hashTa = await page.evaluate(PANEL_TA);
+		await page.mouse.click(hashTa.x, hashTa.y);
+		await page.keyboard.type('panel draft');
+		await delay(200);
+		const hashAfter = await page.evaluate(() => ({
+			visible: document.getElementById('app-portal').style.display !== 'none',
+			closes: window.__rfHashCloses,
+		}));
+		const hashTaAfter = await page.evaluate(PANEL_TA);
+		check('a panel press does not dismiss an unnamed hashed-class modal',
+			hashAfter.visible && hashAfter.closes === 0, JSON.stringify(hashAfter));
+		check('the panel textarea received the typed text',
+			!!(hashTaAfter && hashTaAfter.value === 'panel draft'), JSON.stringify(hashTaAfter));
+		await page.mouse.click(60, 700);
+		await delay(200);
+		const hashOut = await page.evaluate(() => ({
+			visible: document.getElementById('app-portal').style.display !== 'none',
+			closes: window.__rfHashCloses,
+		}));
+		check('a genuine outside press still dismisses the hashed modal',
+			!hashOut.visible && hashOut.closes === 1, JSON.stringify(hashOut));
+
+		// --- J: Escape ladder survives forwarding under a capture dismisser ---
+		// A window-capture Escape rule must not fire for Escape inside the
+		// editor (the ladder is forwarded the original, then the clone is
+		// withheld because the ladder vetoed the default), and a genuine
+		// page Escape still closes the host surface.
+		await page.reload();
+		await page.evaluate(() => { window.__RF_TEST_MODE__ = true; });
+		await page.evaluate(SCRIPT);
+		await page.evaluate(MAKE_DIALOG);
+		await page.evaluate(() => {
+			const dlg = document.getElementById('rf-dialog');
+			window.__rfEscCloses = 0;
+			window.addEventListener('keydown', (e) => {
+				if (e.key === 'Escape' && dlg.matches(':popover-open')) { dlg.hidePopover(); window.__rfEscCloses++; }
+			}, { capture: true });
+		});
+		await page.keyboard.down('Alt');
+		chordKey = await chordModifier(page);
+		await page.keyboard.down(chordKey);
+		await chordClick('#rf-child');
+		await page.keyboard.up(chordKey);
+		await page.keyboard.up('Alt');
+		await waitForPopover(page);
+		await page.keyboard.type('dirty draft');
+		await page.keyboard.press('Escape');
+		await delay(150);
+		const esc1 = await page.evaluate(`(() => ({
+			open: document.getElementById('rf-dialog').matches(':popover-open'),
+			closes: window.__rfEscCloses,
+			editor: !!(${POP}),
+		}))()`);
+		check('first Escape parks the dirty draft and the dialog stays open',
+			esc1.open && esc1.closes === 0 && esc1.editor, JSON.stringify(esc1));
+		await page.keyboard.press('Escape');
+		await delay(150);
+		const esc2 = await page.evaluate(`(() => ({
+			open: document.getElementById('rf-dialog').matches(':popover-open'),
+			closes: window.__rfEscCloses,
+			editor: !!(${POP}),
+		}))()`);
+		check('second Escape cancels the popover and the dialog stays open',
+			esc2.open && esc2.closes === 0 && !esc2.editor, JSON.stringify(esc2));
+		await page.keyboard.press('Escape');
+		await delay(150);
+		const esc3 = await page.evaluate(() => ({
+			open: document.getElementById('rf-dialog').matches(':popover-open'),
+			closes: window.__rfEscCloses,
+		}));
+		check('a genuine page Escape still closes the dialog',
+			!esc3.open && esc3.closes === 1, JSON.stringify(esc3));
+
+		// --- K: typing keys never reach a capture containment rule ---
+		await page.reload();
+		await page.evaluate(() => { window.__RF_TEST_MODE__ = true; });
+		await page.evaluate(SCRIPT);
+		await page.evaluate(() => {
+			const dlg = document.createElement('div');
+			dlg.id = 'rf-key-dialog';
+			dlg.setAttribute('role', 'dialog');
+			dlg.setAttribute('popover', 'manual');
+			dlg.style.cssText = 'position:fixed;top:80px;left:60px;width:360px;height:220px;margin:0;padding:16px;background:#fff;border:1px solid #999;z-index:50';
+			dlg.innerHTML = '<p>Key rule host</p>';
+			document.body.appendChild(dlg);
+			dlg.showPopover();
+			const outside = document.createElement('button');
+			outside.id = 'rf-key-outside';
+			outside.textContent = 'Outside';
+			outside.style.cssText = 'position:fixed;left:20px;bottom:20px';
+			document.body.appendChild(outside);
+			window.__rfKeyCloses = 0;
+			window.addEventListener('keydown', (e) => {
+				if (!dlg.contains(e.target) && dlg.matches(':popover-open')) { dlg.hidePopover(); window.__rfKeyCloses++; }
+			}, { capture: true });
+		});
+		await page.evaluate(() => window.__SCOPE_FEEDBACK_API__.openPanel());
+		await waitFor(page, PANEL_OPEN, { description: 'panel open for key rule test' });
+		const keyTa = await page.evaluate(PANEL_TA);
+		await page.mouse.click(keyTa.x, keyTa.y);
+		await page.keyboard.type('panel key draft');
+		await delay(200);
+		const keyAfter = await page.evaluate(() => ({
+			open: document.getElementById('rf-key-dialog').matches(':popover-open'),
+			closes: window.__rfKeyCloses,
+		}));
+		const keyTaAfter = await page.evaluate(PANEL_TA);
+		check('typing in the panel does not fire the host containment key rule',
+			keyAfter.open && keyAfter.closes === 0, JSON.stringify(keyAfter));
+		check('the panel textarea received the typed keys',
+			!!(keyTaAfter && keyTaAfter.value === 'panel key draft'), JSON.stringify(keyTaAfter));
+		await page.evaluate(() => document.getElementById('rf-key-outside').focus());
+		await page.keyboard.press('x');
+		await delay(150);
+		const keyOut = await page.evaluate(() => ({
+			open: document.getElementById('rf-key-dialog').matches(':popover-open'),
+			closes: window.__rfKeyCloses,
+		}));
+		check('a genuine outside-page key still fires the containment rule',
+			!keyOut.open && keyOut.closes === 1, JSON.stringify(keyOut));
+
+		// --- M: mousemove over the FAB is not eaten (hover keeps it revealed) ---
+		// The FAB tracker and hover queue are document mousemove consumers;
+		// eating mousemove froze lastPointer outside the button and the grace
+		// timer concealed the FAB under the cursor. Corner-hover to reveal,
+		// rest the pointer on the button past the 1200ms grace, still revealed.
+		await page.reload();
+		await page.evaluate(() => { window.__RF_TEST_MODE__ = true; });
+		await page.evaluate(SCRIPT);
+		await page.evaluate(() => window.__SCOPE_FEEDBACK_API__.clear());
+		await page.mouse.move(1180, 780);
+		await delay(150);
+		const fabPt = await page.evaluate(() => {
+			for (const h of document.querySelectorAll('[data-rf-chrome]')) {
+				const b = h.shadowRoot?.querySelector('.rf-fab');
+				if (b) { const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, on: b.classList.contains('rf-fab-on') }; }
+			}
+			return null;
+		});
+		check('corner hover reveals the FAB with nothing saved', !!fabPt?.on, JSON.stringify(fabPt));
+		await page.mouse.move(fabPt.x, fabPt.y, { steps: 5 });
+		await delay(1600);
+		const fabStillOn = await page.evaluate(() => {
+			for (const h of document.querySelectorAll('[data-rf-chrome]')) {
+				const b = h.shadowRoot?.querySelector('.rf-fab');
+				if (b) return b.classList.contains('rf-fab-on');
+			}
+			return false;
+		});
+		check('resting on the FAB keeps it revealed past the grace period', fabStillOn === true, '');
+
+		// --- N: cancel guard holds only for the press that caused it ---
+		// A synthetic cancelable cancel on a dialog right after an RF press is
+		// held; once any keydown intervenes (here Escape in the panel, which
+		// also clears via the pre-bail reset), the next cancel proceeds.
+		await page.reload();
+		await page.evaluate(() => { window.__RF_TEST_MODE__ = true; });
+		await page.evaluate(SCRIPT);
+		await page.evaluate(() => {
+			const dlg = document.createElement('dialog');
+			dlg.id = 'rf-cancel-guard';
+			dlg.closedBy = 'any';
+			document.body.appendChild(dlg);
+			window.__rfGuardDlg = dlg;
+		});
+		await page.evaluate(() => window.__SCOPE_FEEDBACK_API__.openPanel());
+		await waitFor(page, PANEL_OPEN, { description: 'panel open for cancel guard test' });
+		const guardTa = await page.evaluate(PANEL_TA);
+		await page.mouse.click(guardTa.x, guardTa.y);
+		const held = await page.evaluate(() => {
+			const e = new Event('cancel', { cancelable: true, bubbles: true });
+			window.__rfGuardDlg.dispatchEvent(e);
+			return e.defaultPrevented;
+		});
+		check('a cancel right after an RF press is held', held === true, '');
+		const guardTa2 = await page.evaluate(PANEL_TA);
+		await page.mouse.click(guardTa2.x, guardTa2.y);
+		await page.keyboard.press('Escape');
+		await delay(150);
+		const proceeded = await page.evaluate(() => {
+			const e = new Event('cancel', { cancelable: true, bubbles: true });
+			window.__rfGuardDlg.dispatchEvent(e);
+			return e.defaultPrevented;
+		});
+		check('after a keydown the cancel hold is cleared (genuine cancel proceeds)', proceeded === false, '');
+
+		// Note: no dialog[closedby=any] section here — under a native
+		// showModal() dialog Chrome hit-testing puts the dialog backdrop
+		// above our top-layer panel host, so a press at panel coordinates
+		// never reaches our chrome at all (verified by probe, 2026-11-22).
+		// The cancel guard in the userscript still covers engines where the
+		// press does land in our chrome; the ordering quirk itself is a
+		// pre-existing platform residual, documented in docs/patterns.md.
 		return finish();
 	});
 };

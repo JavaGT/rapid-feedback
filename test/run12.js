@@ -207,18 +207,19 @@ module.exports = async function run12() {
 			document.dispatchEvent(e); return e.defaultPrevented; })()`);
 		check('alt+shift+R is recognized via e.code, not e.key', codeOnly && await page.evaluate(`!!(${POP})`), '');
 		await annot('#c3'); // membership edit marks the draft dirty
+		// Eat-and-replay: the Escape is stopped at window capture before any
+		// host listener (capture or bubble) can run, so both probes stay at
+		// zero; the forwarded ladder still parks focus instead of closing.
 		await page.evaluate(`(() => { const p = ${POP}; const ta = p.querySelector('.rf-popover-ta');
 			ta.value = 'draft guard'; ta.focus(); window.__esc = { seen: 0, downstream: 0 };
-			addEventListener('keydown', (e) => { if (e.key !== 'Escape') return;
-				window.__esc.seen++;
-				setTimeout(() => { window.__esc.prevented = e.defaultPrevented; }, 0); }, true);
+			addEventListener('keydown', (e) => { if (e.key === 'Escape') window.__esc.seen++; }, true);
 			addEventListener('keydown', (e) => { if (e.key === 'Escape') window.__esc.downstream++; }); })()`);
 		await page.keyboard.press('Escape');
-		await waitFor(page, `window.__esc.prevented !== undefined`, { description: 'first Escape settled' });
+		await waitFor(page, `(() => { const p = ${POP}; return !!p && p.getRootNode().activeElement !== p.querySelector('.rf-popover-ta'); })()`, { description: 'first Escape settled' });
 		check('membership edit makes the first Escape blur, not close',
 			await page.evaluate(`(() => { const p = ${POP}; return !!p && p.getRootNode().activeElement !== p.querySelector('.rf-popover-ta'); })()`), '');
 		const esc = await page.evaluate(() => window.__esc);
-		check('the Escape is consumed so a host dialog stays open', esc.prevented && esc.downstream === 0, JSON.stringify(esc));
+		check('the Escape is eaten before host listeners so a host dialog stays open', esc.seen === 0 && esc.downstream === 0, JSON.stringify(esc));
 		await page.keyboard.press('Escape');
 		await waitForPopoverGone(page);
 		check('a second Escape closes the dirty draft', true, '');
