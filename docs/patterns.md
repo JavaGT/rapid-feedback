@@ -171,6 +171,21 @@ Pinned by: `test/run12.js`, `test/run22.js`, `test/run29.js`.
   `Redactions:` count line; JSON adds `redactions {secrets, byType}`. Zero
   hits leave both exports byte-identical to before. URL credentials remain
   `safeUrl`'s job; this scan is free-text only.
+- Locator candidates (#81, `selectorCandidates`/`selectorCandidates(el, primary)`):
+  ≤6 CSS-only alternatives per ref (testid/id/attr/leaf/chain/positional),
+  unique at capture, generated alongside `describeElement` (its contract is
+  unchanged), capped per annotation (member refs drop candidates above 10
+  members). Validated on hydrate/reconcile (`sanitizeCandidates`, kinds
+  allowlisted, value ≤320). Resolution (`refSelectorStatus`/`refCandidates`):
+  ok/ambiguous/missing/frame-isolated — a frame path that no longer resolves
+  same-origin is isolated, never evaluated against the top document.
+  Evaluation is read-only; rebinding is explicit-only: popover missing-member
+  rows offer passing candidates into the draft (persisted on Submit), and
+  the panel offers a primary repair when reopen would fail but a candidate
+  passes the same tag/text sanity as `resolveStoredMember`. Nothing ever
+  auto-rebinds. JSON carries `selectorStatus`/`selectorCandidates` (with
+  `matchesNow`) per primary/member/destination; MD lists candidates only
+  when the primary selector is missing/ambiguous.
 - Pinned by: `test/run12.js`, `test/run23.js`, `test/run26.js` (style
-  validation), `test/run31.js`, `test/run38.js` (secret scan, schema guard,
-  unknown-field preservation).
+  validation), `test/run31.js`, `test/run39.js` (secret scan, schema guard,
+  unknown-field preservation), `test/run40.js` (locator candidates/repair).
