@@ -1,6 +1,6 @@
 const { POP, createReporter, withPage } = require('./common');
 
-module.exports = async function run() {
+module.exports = async function run3() {
 	const { check, finish } = createReporter();
 	return withPage(async (page, chordClick) => {
 		await page.keyboard.down('Alt'); await page.keyboard.down('Meta');

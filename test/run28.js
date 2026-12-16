@@ -1,12 +1,7 @@
 // SubQ round-B fix (2026-12-11): resizing across the narrow breakpoint while
 // the panel is open re-syncs the FAB (conceal on shrink, restore on grow-back)
 // instead of leaving a revealed, tabbable, off-screen control behind.
-const { createReporter, withPage } = require('./common');
-
-const KEY = 'scope_feedback_annotations';
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
-const FABROOT = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-fab'))?.shadowRoot`;
+const { createReporter, withPage, STORAGE_KEY: KEY, PANEL, FABROOT, delay } = require('./common');
 
 module.exports = async function run28() {
 	const { check, finish } = createReporter();

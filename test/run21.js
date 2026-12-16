@@ -1,11 +1,7 @@
 // SubQ run fixes (2026-12-11): panel close must restore focus through shadow
 // roots (FAB-opened and page-shadow cases), dialog modality is declared, and
 // the comment boxes carry real accessible names.
-const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone } = require('./common');
-
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
-const FABROOT = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-fab'))?.shadowRoot`;
+const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone, PANEL, FABROOT, delay } = require('./common');
 
 module.exports = async function run21() {
 	const { check, finish } = createReporter();

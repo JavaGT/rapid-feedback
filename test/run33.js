@@ -3,9 +3,8 @@
 // the keyboard (focusin preview + Enter confirm through the same
 // reject/convert path as a click, without activating the host control);
 // member-row focus previews the outline; the drag handle moves with arrows.
-const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone } = require('./common');
+const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone, delay } = require('./common');
 
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
 const OUTLINE = `(() => { for (const h of [...document.body.children, ...document.documentElement.children]) { const o = h.shadowRoot?.querySelector('[data-rf-outline]'); if (o) return o; } return null; })()`;
 
 module.exports = async function run33() {

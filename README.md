@@ -116,6 +116,8 @@ npm --prefix test install
 npm --prefix test test
 ```
 
+For a fast catastrophic-breakage check instead of the full gate: `npm --prefix test run test:smoke`.
+
 It uses the installed Chrome by default. Override the browser with `RAPID_FEEDBACK_BROWSER` (`chrome` or `firefox`) or point `RAPID_FEEDBACK_EXECUTABLE` at a specific binary; `RAPID_FEEDBACK_CHROME` still works as a last-resort Chrome alias.
 
 Run the click-through targeting regression in Firefox with `RAPID_FEEDBACK_BROWSER=firefox node test/run9.js`. It defaults to the macOS Firefox application; set `RAPID_FEEDBACK_EXECUTABLE` to override the browser path.

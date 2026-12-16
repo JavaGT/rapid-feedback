@@ -1,6 +1,6 @@
 const { POP, MARKERS, createReporter, withPage } = require('./common');
 
-module.exports = async function run() {
+module.exports = async function run2() {
 	const { check, finish } = createReporter();
 	return withPage(async (page, chordClick) => {
 

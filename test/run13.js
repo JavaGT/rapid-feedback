@@ -1,13 +1,8 @@
-const fs = require('fs');
-const path = require('path');
-const { POP, createReporter, withPage, waitFor, waitForPopoverGone } = require('./common');
+const { POP, createReporter, withPage, waitFor, waitForPopoverGone, SCRIPT, delay } = require('./common');
 
-const SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'rapid-feedback.user.js'), 'utf8');
-
-module.exports = async function run() {
+module.exports = async function run13() {
 	const { check, finish } = createReporter();
 	return withPage(async (page) => {
-		const pause = (ms) => new Promise(r => setTimeout(r, ms));
 		const statusTexts = () => page.evaluate(() => {
 			const texts = [];
 			for (const h of [...document.body.children, ...document.documentElement.children]) {
@@ -29,7 +24,7 @@ module.exports = async function run() {
 		const bootHosts = await page.evaluate(() => document.querySelectorAll('[data-rf-chrome]').length);
 		check('a fresh load builds no FAB host until first reveal', bootHosts === 0, String(bootHosts));
 		await page.mouse.move(1190, 790);
-		await pause(200);
+		await delay(200);
 
 		// Structural host styles are pinned against page CSS.
 		const priorities = await page.evaluate(() => {
@@ -85,7 +80,7 @@ module.exports = async function run() {
 		await page.keyboard.press('KeyE');
 		await page.keyboard.up('Shift');
 		await page.keyboard.up('Alt');
-		await pause(150);
+		await delay(150);
 		const inModal = await page.evaluate(() => {
 			const hosts = [...document.querySelectorAll('[data-rf-chrome]')];
 			const p = hosts.find(h => h.shadowRoot?.querySelector('.rf-popover'));
@@ -95,7 +90,7 @@ module.exports = async function run() {
 		await page.keyboard.press('Escape');
 		await waitForPopoverGone(page);
 		await page.evaluate(() => window.__dialogForRf.close());
-		await pause(100);
+		await delay(100);
 		const after = await page.evaluate(() => {
 			const hosts = [...document.querySelectorAll('[data-rf-chrome]')];
 			const fab = hosts.find(h => h.shadowRoot?.querySelector('.rf-fab'));

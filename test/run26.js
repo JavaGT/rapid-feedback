@@ -2,12 +2,7 @@
 // popover is open re-syncs (no stale rows saved), storage-unavailable boots
 // keep working as an honest in-memory session, and invalid style values are
 // never recorded as tweaks.
-const fs = require('fs');
-const path = require('path');
-const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone } = require('./common');
-
-const SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'rapid-feedback.user.js'), 'utf8');
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
+const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone, SCRIPT, delay } = require('./common');
 
 module.exports = async function run26() {
 	const { check, finish } = createReporter();

@@ -3,9 +3,8 @@
 // arms the conceal grace, long-press reveals the FAB for touch users, the
 // FAB/banner/toast offsets respect safe-area insets, and coarse pointers
 // get 16px fields (no iOS focus zoom).
-const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone } = require('./common');
+const { POP, createReporter, withPage, waitForPopover, waitForPopoverGone, delay } = require('./common');
 
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
 const FAB = `(() => { for (const h of [...document.body.children, ...document.documentElement.children]) { const b = h.shadowRoot?.querySelector('.rf-fab'); if (b) return { btn: b, host: h, root: h.shadowRoot }; } return null; })()`;
 
 module.exports = async function run34() {

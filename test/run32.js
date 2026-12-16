@@ -2,11 +2,8 @@
 // rings in both roots (panel previously had none), the shared armed style
 // now ships to the panel, per-card delete is a two-tap arm (like Clear/Cut
 // All) instead of one instant tap, and Clear on an empty panel says so.
-const { POP, createReporter, withPage, waitForPopover } = require('./common');
+const { POP, createReporter, withPage, waitForPopover, STORAGE_KEY: KEY, PANEL, delay } = require('./common');
 
-const KEY = 'scope_feedback_annotations';
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
 const TOASTS = `[...document.querySelectorAll('[data-rf-toast]')].map(h => h.shadowRoot?.textContent?.trim())`;
 
 module.exports = async function run32() {

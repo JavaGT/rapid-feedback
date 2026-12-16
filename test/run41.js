@@ -1,9 +1,6 @@
 // #81 item 5: pick/state aria-live announcements — transitions focus movement
 // does not speak are announced in one persistent polite live region.
-const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone } = require('./common');
-const KEY = 'scope_feedback_annotations';
-const HOSTS = `[...document.body.children, ...document.documentElement.children]`;
-const PANEL = `${HOSTS}.find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
+const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone, STORAGE_KEY: KEY, HOSTS, PANEL } = require('./common');
 const LIVE = `(() => { const h = ${HOSTS}.find(h => h.hasAttribute?.('data-rf-live') && h.shadowRoot);
   return h?.shadowRoot?.querySelector('[aria-live]')?.textContent || ''; })()`;
 const liveIs = (substr) => `(${LIVE}).includes(${JSON.stringify(substr)})`;

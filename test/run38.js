@@ -2,11 +2,8 @@
 // 44px targets and safe-area panel chrome, 60dvh popover cap, visual-
 // viewport placement authority, no textarea autofocus on touch, long-press
 // hold preview, two-tap pick confirm + dirty-Cancel arm, annotate aim mode.
-const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone } = require('./common');
-const fs = require('fs');
+const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone, SCRIPT, delay } = require('./common');
 
-const SCRIPT = fs.readFileSync(__dirname + '/../rapid-feedback.user.js', 'utf8');
-const delay = ms => new Promise(r => setTimeout(r, ms));
 const FAB_ON = `(() => { for (const h of document.querySelectorAll('[data-rf-chrome]')) { const b = h.shadowRoot?.querySelector('.rf-fab'); if (b) return b.classList.contains('rf-fab-on'); } return false; })()`;
 const TOAST_TEXT = `(() => { for (const h of document.querySelectorAll('[data-rf-chrome]')) { const t = h.shadowRoot?.querySelector('[role="status"]'); if (t && t.textContent.includes('long-press')) return t.textContent; } return null; })()`;
 const PANEL_OPEN = `(() => { for (const h of document.querySelectorAll('[data-rf-chrome]')) { const p = h.shadowRoot?.querySelector('.rf-panel'); if (p) return getComputedStyle(h).display !== 'none'; } return false; })()`;

@@ -1,12 +1,7 @@
 // SubQ round A fix (2026-12-11): closing a panel that was opened with no
 // focusable predecessor (chord double-tap / API) at narrow width must reveal
 // the concealed FAB and land focus on it, not drop focus to <body>.
-const { createReporter, withPage } = require('./common');
-
-const KEY = 'scope_feedback_annotations';
-const delay = (ms) => new Promise(r => setTimeout(r, ms));
-const FABROOT = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-fab'))?.shadowRoot`;
-const PANEL = `[...document.body.children, ...document.documentElement.children].find(h => h.shadowRoot?.querySelector('.rf-panel'))?.shadowRoot`;
+const { createReporter, withPage, STORAGE_KEY: KEY, PANEL, FABROOT, delay } = require('./common');
 
 module.exports = async function run25() {
 	const { check, finish } = createReporter();

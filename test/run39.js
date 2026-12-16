@@ -2,12 +2,7 @@
 // unknown envelope/record field preservation, and the schemaVersion guard
 // (newer-major data loads read-only/export-only and is never overwritten).
 // Numbered run39: run38 is the mobile-touch lane's suite in the shared tree.
-const fs = require('fs');
-const path = require('path');
-const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone } = require('./common');
-const SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'rapid-feedback.user.js'), 'utf8');
-const KEY = 'scope_feedback_annotations';
-const HOSTS = `[...document.body.children, ...document.documentElement.children]`;
+const { POP, createReporter, withPage, waitFor, waitForPopover, waitForPopoverGone, SCRIPT, STORAGE_KEY: KEY, HOSTS } = require('./common');
 const TOASTS = `(() => ${HOSTS}.filter(h => h.hasAttribute?.('data-rf-toast') && h.shadowRoot)
   .map(h => h.shadowRoot.textContent.trim()))()`;
 

@@ -4,9 +4,7 @@
 // re-raise our fixed outline paints behind the modal and looks absent — even
 // though its coordinates are correct.
 const { createReporter, withPage, waitFor } = require('./common');
-const fs = require('fs');
 
-const SCRIPT = fs.readFileSync(__dirname + '/../rapid-feedback.user.js', 'utf8');
 const OUTLINE = `[...document.querySelectorAll('[data-rf-chrome]')].map(h => h.shadowRoot?.querySelector('[data-rf-outline]')).find(Boolean)`;
 
 // The outline lives in a shadow root, so elementsFromPoint sees its host. Size
@@ -40,7 +38,7 @@ const hover = (page, id) => page.evaluate((id) => {
   }));
 }, id);
 
-module.exports = async function run() {
+module.exports = async function run16() {
   const { check, finish } = createReporter();
   return withPage(async (page) => {
     // 1. Chord-hover an ordinary page element: creates and raises the outline host.

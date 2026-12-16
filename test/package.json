@@ -1,5 +1,8 @@
 {
-  "private": true,
-  "scripts": { "test": "node run-all.js" },
-  "devDependencies": { "puppeteer-core": "^24.0.0" }
+	"private": true,
+	"scripts": {
+		"test": "node run-all.js",
+		"test:smoke": "node run-all.js --smoke"
+	},
+	"devDependencies": { "puppeteer-core": "^24.0.0" }
 }

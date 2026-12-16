@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.43
+// @version      5.44
+// @note         v5.44: tidy — one panelCloseBtn() helper for the three header-close focus landings; harness suites share delay/SCRIPT/HOSTS/PANEL/FAB snippets and the storage key from test/common.js instead of re-defining them per file
 // @note         v5.43: tidy — the FAB is built lazily on first reveal instead of at boot (close fallbacks reveal on demand, so focus parking is unchanged); Alt+Shift+R/E ignore key-repeat; frame drag/anchor listeners unregister symmetrically; dead HIJACK_TYPES and isSelectorAmbiguous removed
 // @note         v5.42: land wave-2026-09-10 remnants — directSvelteFile guards {file}-without-{loc} metadata (select-similar no longer bricks on it); harness isolates suite load failures by name
 // @note         v5.41: mobile/touch UX — coarse-pointer first-run FAB + one-time hint, 44px targets and safe-area panel chrome, 60dvh popover cap, visual-viewport placement authority (scale-1 only), no textarea autofocus on touch, long-press hold preview + contextmenu suppression, two-tap pick confirm and dirty-Cancel arm on coarse pointers, and an annotate aim mode from the panel empty state; every change is coarse-gated, desktop contracts untouched
@@ -3052,6 +3053,12 @@ ${COMMON_CSS}
 		});
 	}
 
+	// The panel header close button: the focus landing pad when a card or
+	// popover save leaves nothing else to refocus.
+	function panelCloseBtn() {
+		return panelRoot?.querySelector('.rf-panel-header [aria-label="Close feedback panel"]') || null;
+	}
+
 	// The element to refocus when a surface closes. document.activeElement only
 	// names the shadow HOST for anything focused inside a shadow root, and a
 	// plain host div is not focusable \u2014 restoring it silently leaves focus on
@@ -4206,7 +4213,7 @@ ${COMMON_CSS}
 			const editIdx = editRefAtHide ? annotations.findIndex(a => a === editRefAtHide || (editRefAtHide.id && a.id === editRefAtHide.id)) : -1;
 			const card = editIdx >= 0 ? panelListEl.querySelector('.rf-card[data-idx="' + editIdx + '"]') : null;
 			const target = card?.querySelector('.rf-btn-icon:not(.rf-btn-del):not(.rf-btn-revert)')
-				|| panelRoot?.querySelector('.rf-panel-header [aria-label="Close feedback panel"]');
+				|| panelCloseBtn();
 			try { target?.focus({ preventScroll: true }); } catch {}
 		} else {
 			// No predecessor at all (chord click on a non-focusable element):
@@ -4683,7 +4690,7 @@ ${COMMON_CSS}
 		const restoreListFocus = () => {
 			if (!focusRestore) return;
 			const cards = [...list.querySelectorAll('.rf-card')];
-			if (!cards.length) { panelRoot?.querySelector('.rf-panel-header [aria-label="Close feedback panel"]')?.focus({ preventScroll: true }); return; }
+			if (!cards.length) { panelCloseBtn()?.focus({ preventScroll: true }); return; }
 			let card = null;
 			if (focusRestore.annId) {
 				const idx = annotations.findIndex(a => a.id === focusRestore.annId);
@@ -4901,7 +4908,7 @@ ${COMMON_CSS}
 		// drops focus to <body> before it could be recorded.
 		panelReturnFocus = document.activeElement === panelEl ? null : returnFocusTarget();
 		syncFabPresentation();
-		if (!popoverEl && !isCoarsePointer()) panelRoot?.querySelector('.rf-panel-header [aria-label="Close feedback panel"]')?.focus({ preventScroll: true });
+		if (!popoverEl && !isCoarsePointer()) panelCloseBtn()?.focus({ preventScroll: true });
 	}
 
 	function closePanel() {
