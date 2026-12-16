@@ -62,6 +62,8 @@ rapidFeedback.setProjectRoot('/absolute/path/to/repo')
 This only enables `vscode://file/…:line:col` links in exports; it stores no feedback data. The
 `window.__SCOPE_FEEDBACK_API__` object is a **dev/test-only harness affordance**, enabled by
 `window.__RF_TEST_MODE__`; it is not a security boundary and is not part of the product API.
+Its members are `markdown()` and `json()` (the current exports), `annotations` (the live
+rows), `clear()`, `openPanel()`, and `setProjectRoot`.
 
 ## Export format
 

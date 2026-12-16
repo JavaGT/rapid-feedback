@@ -37,7 +37,7 @@ async function openOn(page, [x, y, w, h], id) {
 // Live geometry: the anchor rect, the popover rect (transform already applied),
 // and the measured height placement used. Expected values are computed from
 // these, so the matrix stays exact whatever the popover's content height is.
-const GEO = `(() => { const p = ${POP}; const a = document.querySelector('#${'PLACEHOLDER'}');
+const GEO = `(() => { const p = ${POP}; const a = document.querySelector('#PLACEHOLDER');
 	const ar = a.getBoundingClientRect(); const r = p.getBoundingClientRect();
 	return { at: ar.top, ab: ar.bottom, al: ar.left, ar2: ar.right, pt: r.top, pl: r.left, h: p.offsetHeight, iw: innerWidth, ih: innerHeight }; })()`;
 

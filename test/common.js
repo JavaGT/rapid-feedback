@@ -4,6 +4,9 @@ const path = require('path');
 
 const SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'rapid-feedback.user.js'), 'utf8');
 const BROWSER = process.env.RAPID_FEEDBACK_BROWSER || 'chrome';
+if (BROWSER !== 'chrome' && BROWSER !== 'firefox') {
+	throw new Error('RAPID_FEEDBACK_BROWSER must be "chrome" or "firefox", got "' + BROWSER + '"');
+}
 const EXECUTABLE = process.env.RAPID_FEEDBACK_EXECUTABLE || process.env.RAPID_FEEDBACK_CHROME || (BROWSER === 'firefox'
 	? '/Applications/Firefox.app/Contents/MacOS/firefox'
 	: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
@@ -26,7 +29,10 @@ function createReporter() {
 	};
 }
 
-async function withPage(run) {
+async function withPage(run, opts = {}) {
+	if (EXECUTABLE.includes('/') && !fs.existsSync(EXECUTABLE)) {
+		throw new Error('browser binary not found: ' + EXECUTABLE + ' — set RAPID_FEEDBACK_EXECUTABLE to a ' + BROWSER + ' binary, or RAPID_FEEDBACK_BROWSER=' + BROWSER + ' with it installed');
+	}
 	const browser = await puppeteer.launch({ browser: BROWSER, executablePath: EXECUTABLE, headless: true, args: BROWSER === 'firefox' ? ['-no-remote'] : ['--no-sandbox'] });
 	try {
 		const page = await browser.newPage();
@@ -45,6 +51,10 @@ async function withPage(run) {
 				return original.call(this, { ...init, mode: 'open' });
 			};
 		});
+		// Optional suite-specific new-document setup, registered before the
+		// userscript is injected below (run17 suppresses a page popover's
+		// toggle events so the layer-change re-raise cannot mask its fix).
+		if (opts.onNewDocument) await page.evaluateOnNewDocument(opts.onNewDocument);
 		await page.goto('file://' + path.join(__dirname, 'page.html'));
 		// The userscript only installs its page-facing test API in harness mode;
 		// production pages get no such global (see C01 in the hostile review).

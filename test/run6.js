@@ -279,7 +279,8 @@ module.exports = async function run6() {
 
 		// --- Tall page: placement origin must be the viewport, not document flow ---
 		await page.evaluate(() => { const s = document.createElement('div'); s.style.height = '3000px'; document.body.appendChild(s); });
-		await annot('#c3');		const placed = await page.evaluate(`(() => {
+		await annot('#c3');
+		const placed = await page.evaluate(`(() => {
 			const p = ${POP}; if (!p) return null;
 			const r = p.getRootNode().host.getBoundingClientRect();
 			return { top: Math.round(r.top), left: Math.round(r.left) };

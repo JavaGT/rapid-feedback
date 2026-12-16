@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.42
+// @version      5.43
+// @note         v5.43: tidy — the FAB is built lazily on first reveal instead of at boot (close fallbacks reveal on demand, so focus parking is unchanged); Alt+Shift+R/E ignore key-repeat; frame drag/anchor listeners unregister symmetrically; dead HIJACK_TYPES and isSelectorAmbiguous removed
 // @note         v5.42: land wave-2026-09-10 remnants — directSvelteFile guards {file}-without-{loc} metadata (select-similar no longer bricks on it); harness isolates suite load failures by name
 // @note         v5.41: mobile/touch UX — coarse-pointer first-run FAB + one-time hint, 44px targets and safe-area panel chrome, 60dvh popover cap, visual-viewport placement authority (scale-1 only), no textarea autofocus on touch, long-press hold preview + contextmenu suppression, two-tap pick confirm and dirty-Cancel arm on coarse pointers, and an annotate aim mode from the panel empty state; every change is coarse-gated, desktop contracts untouched
 // @note         v5.40: session draft recovery — a dirty popover draft mirrors to sessionStorage (debounced + pagehide flush) and reloads behind the FAB return state, never auto-opened; cleared on Submit/Cut/Cancel (#81)
@@ -93,9 +94,6 @@
 	const IS_MAC = UA_PLATFORM
 		? UA_PLATFORM === 'macOS'
 		: /Mac|iPhone|iPod|iPad/i.test(navigator.platform || '');
-	// Self-correcting platform detection: UA hints are a guess; whichever modifier
-	// actually arrives with the first chord is ground truth, so a mis-detected
-	// platform fixes itself on first use instead of never working.
 	const CHORD_HINT = IS_MAC ? 'Alt+⌘+click' : 'Alt+Ctrl+click';
 	// Self-correcting platform detection: UA hints are a guess, so whichever
 	// modifier actually arrives with an interaction becomes ground truth from then
@@ -197,22 +195,11 @@
 	// dialog[closedby=any] light-dismiss triggered by that press fires a
 	// cancelable cancel event we can hold (see the cancel guard below).
 	let rfLastPressAt = 0;
-	// Our chrome lives in its own top-layer popover on <html>, so a press in the
-	// feedback editor composes to window where a page modal's outside-press
-	// handler reads it as a click-away and dismisses the modal. The input window
-	// owns every interaction over its own surface: present our events as coming
-	// from inside the host surface, which is how those handlers decide "outside".
-	// Unlike stopping propagation, this leaves focus, typing and our own
-	// in-shadow handlers intact — the one exception is e.target, which outside
-	// our shadow reads as the chrome host, so containment checks
-	// (`panel.contains(e.target)`) need it presented as the inside element too.
-	// Our own handlers that read e.target therefore recover the real node from
-	// composedPath() (eventFromRfChrome / rfComposedTarget below), where the
-	// original path still follows the presented prefix.
-	const HIJACK_TYPES = [
-		'pointerdown', 'pointerup', 'mousedown', 'mouseup',
-		'touchstart', 'touchend', 'click', 'auxclick', 'contextmenu', 'focusin',
-	];
+	// Fallback presentation only (presentAsInsideHost below): when a chrome-origin
+	// event cannot be eaten and replayed, it descends presented as coming from
+	// inside the host surface — path and e.target alike — so outside-press
+	// handlers do not read it as a click-away. Our own handlers recover the real
+	// node from composedPath() (eventFromRfChrome / rfComposedTarget below).
 	// Events absorbed in bubble phase at our chrome host boundary so no page
 	// bubble listener on <html>, document, or window ever sees interactions
 	// inside rapid-feedback's UI (even when no host modal is detected, or when
@@ -689,7 +676,18 @@
 		const watched = feedbackDocumentWatchers.get(doc);
 		watched?.disconnect();
 		feedbackDocumentWatchers.delete(doc);
-		anchor?.scrollDocuments.delete(doc);
+		// Symmetric with registerFeedbackDocument: a mid-drag or anchored frame
+		// removal must not leave its listeners behind on the dead document (#69).
+		if (anchor?.scrollDocuments.has(doc)) {
+			doc.removeEventListener('scroll', anchor.wake, { capture: true, passive: true });
+			anchor.scrollDocuments.delete(doc);
+		}
+		if (drag?.documents.has(doc)) {
+			doc.removeEventListener('pointermove', drag.move, true);
+			doc.removeEventListener('pointerup', drag.up, true);
+			doc.removeEventListener('pointercancel', drag.cancel || drag.up, true);
+			drag.documents.delete(doc);
+		}
 	}
 
 	function pruneFeedbackDocuments() {
@@ -817,17 +815,6 @@
 		} catch {
 			return false;
 		}
-	}
-
-	// True when the emitted chain no longer identifies one element — the DOM
-	// changed or the chain was truncated. Exports surface this so developers know
-	// the selector may drift.
-	function isSelectorAmbiguous(selector, el) {
-		if (!selector) return false;
-		try {
-			const root = el?.getRootNode?.() || el?.ownerDocument || document;
-			return root.querySelectorAll(selector).length > 1;
-		} catch { return false; }
 	}
 
 	function describeElement(el) {
@@ -2696,9 +2683,14 @@ ${COMMON_CSS}
 	// concealment below: resizing back across the breakpoint restores it.
 	let fabRevealed = false;
 	function revealFab() {
-		if (!fabEl) createFab();
+		const fresh = !fabEl;
+		if (fresh) createFab();
 		fabRevealed = true;
 		clearTimeout(fabGraceTimer);
+		// A just-created button has no rendered concealed frame yet, so adding
+		// rf-fab-on in the same frame would pop it in fully hit-testable instead
+		// of sliding in like every later reveal. Commit the concealed frame first.
+		if (fresh) { try { void fabEl.btn.offsetWidth; } catch {} }
 		fabEl.btn.classList.add('rf-fab-on');
 		fabEl.btn.tabIndex = 0;
 		syncFabPresentation(); // re-conceal immediately if the panel is open
@@ -2754,7 +2746,7 @@ ${COMMON_CSS}
 	function scheduleConcealFab() {
 		clearTimeout(fabGraceTimer);
 		fabGraceTimer = setTimeout(() => {
-			if (fabEl?.root.activeElement === fabEl.btn) { scheduleConcealFab(); return; }
+			if (fabEl && fabEl.root.activeElement === fabEl.btn) { scheduleConcealFab(); return; }
 			if (fabHovered()) { scheduleConcealFab(); return; }
 			if (hasAnnotations()) return;
 			if (draftPending) return;
@@ -4216,11 +4208,12 @@ ${COMMON_CSS}
 			const target = card?.querySelector('.rf-btn-icon:not(.rf-btn-del):not(.rf-btn-revert)')
 				|| panelRoot?.querySelector('.rf-panel-header [aria-label="Close feedback panel"]');
 			try { target?.focus({ preventScroll: true }); } catch {}
-		} else if (fabEl) {
+		} else {
 			// No predecessor at all (chord click on a non-focusable element):
 			// mirror closePanel's fallback so focus lands on the FAB instead of
-			// <body>. Reveal first in case it was concealed, and let the grace
-			// timer take it away again once focus moves on.
+			// <body>. Reveal first — it constructs the FAB on demand if this
+			// session never revealed it — and let the grace timer take it away
+			// again once focus moves on.
 			revealFab();
 			scheduleConcealFab();
 			try { fabEl.btn.focus({ preventScroll: true }); } catch {}
@@ -4921,9 +4914,10 @@ ${COMMON_CSS}
 			// to <body> with no tabbable way back in.
 			if (returnTarget === fabEl?.btn && !fabEl.btn.classList.contains('rf-fab-on')) revealFab();
 			try { returnTarget.focus({ preventScroll: true }); } catch {}
-		} else if (fabEl) {
+		} else {
 			// Opened with no focusable predecessor (e.g. chord double-tap): land
-			// on the FAB instead of dropping focus to <body>. Reveal first \u2014 at
+			// on the FAB instead of dropping focus to <body>. Reveal first
+			// (constructing it on demand if needed) — at
 			// narrow widths the FAB was concealed while the panel was open, and
 			// a concealed button silently refuses focus. The panel is already
 			// display:none, so the presentation sync will not re-conceal it.
@@ -5651,13 +5645,16 @@ ${COMMON_CSS}
 		// Option+Shift+R produces a composed character in `e.key` on macOS;
 		// `e.code` is layout- and modifier-independent.
 		if (e.altKey && e.shiftKey && (e.code === 'KeyR' || String(e.key).toLowerCase() === 'r')) {
-			if (popoverEl) { killEvent(e); resetPopoverPosition(); }
+			// Key-repeat would re-place, re-toast, and re-write the offset on
+			// every autorepeat (#66); still swallow the press while open.
+			if (popoverEl) { killEvent(e); if (!e.repeat) resetPopoverPosition(); }
 			return;
 		}
 		// Non-pointer entry: annotate the focused element. Reuses the existing
 		// popover path, so keyboard users get the same editor as chord clicks.
 		if (e.altKey && e.shiftKey && e.code === 'KeyE') {
 			killEvent(e);
+			if (e.repeat) return; // autorepeat must not reopen/replace the editor
 			const doc = e.view?.document || e.target?.ownerDocument || document;
 			const focused = doc?.activeElement;
 			if (focused && focused.nodeType === 1 && focused !== doc.body && !isRfChrome(focused)) {
@@ -5992,7 +5989,8 @@ ${COMMON_CSS}
 		domBooted = true;
 		observeChromeHeal();
 		if (IS_TOP_FRAME) scanFeedbackFrames(document);
-		createFab();
+		// No eager FAB build (#62): revealFab constructs it on demand, so a page
+		// that never reveals it pays no shadow host, style blocks, or button.
 		if (hasAnnotations() || isCoarsePointer()) revealFab();
 		loadRecoveredDraft();
 		if (draftPending) revealFab();

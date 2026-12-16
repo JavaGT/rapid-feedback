@@ -23,6 +23,14 @@ module.exports = async function run() {
 		check('a fresh load raises no status surface', statuses.length === 0, JSON.stringify(statuses));
 		check('empty storage is not reported as corrupt', !statuses.some(t => /unreadable/i.test(t)), JSON.stringify(statuses));
 
+		// The FAB is built lazily on first reveal (#62): a fresh load that never
+		// reveals it has no chrome host at all. Reveal via the corner hover,
+		// then assert host structure against the FAB host as before.
+		const bootHosts = await page.evaluate(() => document.querySelectorAll('[data-rf-chrome]').length);
+		check('a fresh load builds no FAB host until first reveal', bootHosts === 0, String(bootHosts));
+		await page.mouse.move(1190, 790);
+		await pause(200);
+
 		// Structural host styles are pinned against page CSS.
 		const priorities = await page.evaluate(() => {
 			const host = [...document.documentElement.children].find(h => h.hasAttribute?.('data-rf-chrome'));
