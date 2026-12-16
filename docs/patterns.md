@@ -138,8 +138,16 @@ Pinned by: `test/run12.js`, `test/run22.js`, `test/run29.js`.
 
 ## Data contracts
 
-- Envelope: `{annotations, deleted[]}` under one localStorage key; legacy
-  bare arrays load via deterministic ids. Tombstones cap at 200.
+- Envelope: `{schemaVersion, annotations, deleted[]}` under one localStorage
+  key; legacy bare arrays load via deterministic ids (schema treated as 1).
+  Tombstones cap at 200. Unknown envelope fields and unknown record fields
+  are preserved through saves (`envelopeExtra`, `preserveUnknownFields`;
+  `__proto__`/`constructor`/`prototype` never carried, strings bidi-stripped).
+  A newer-major `schemaVersion` loads export-only/read-only
+  (`schemaReadOnly`): `commit()` refuses before mutating, `save()` never
+  overwrites, and the popover says "newer format" instead of "storage full".
+  Export/copy still work; a future shape-breaking major still needs a new
+  build to be readable at all.
 - Stored rows are shape-validated (`sanitizeStoredRow`) on BOTH hydrate and
   reconcile: wrong-typed containers drop to null, scalars coerce
   display-faithfully, non-object rows are skipped; skipped rows preserve
@@ -155,5 +163,29 @@ Pinned by: `test/run12.js`, `test/run22.js`, `test/run29.js`.
   pass `mdBlock` (continuations quoted, first line forge-guarded). Bidi
   embedding/override controls (U+202A–202E, U+2066–2069) are stripped at
   capture and export; ordinary RTL marks are preserved.
+- Export secret scan (`scanExportSecrets`/`scanSecretsDeep`, one authority,
+  export time only): conservative high-confidence token shapes (PEM private
+  keys, bearer tokens, JWTs, GitHub/`sk-` tokens, AWS/slack/google keys) in
+  ANY emitted string — comments, element text, titles, attribute values —
+  become `[redacted:<type>]`, never rewritten in storage. Markdown adds a
+  `Redactions:` count line; JSON adds `redactions {secrets, byType}`. Zero
+  hits leave both exports byte-identical to before. URL credentials remain
+  `safeUrl`'s job; this scan is free-text only.
+- Locator candidates (#81, `selectorCandidates`/`selectorCandidates(el, primary)`):
+  ≤6 CSS-only alternatives per ref (testid/id/attr/leaf/chain/positional),
+  unique at capture, generated alongside `describeElement` (its contract is
+  unchanged), capped per annotation (member refs drop candidates above 10
+  members). Validated on hydrate/reconcile (`sanitizeCandidates`, kinds
+  allowlisted, value ≤320). Resolution (`refSelectorStatus`/`refCandidates`):
+  ok/ambiguous/missing/frame-isolated — a frame path that no longer resolves
+  same-origin is isolated, never evaluated against the top document.
+  Evaluation is read-only; rebinding is explicit-only: popover missing-member
+  rows offer passing candidates into the draft (persisted on Submit), and
+  the panel offers a primary repair when reopen would fail but a candidate
+  passes the same tag/text sanity as `resolveStoredMember`. Nothing ever
+  auto-rebinds. JSON carries `selectorStatus`/`selectorCandidates` (with
+  `matchesNow`) per primary/member/destination; MD lists candidates only
+  when the primary selector is missing/ambiguous.
 - Pinned by: `test/run12.js`, `test/run23.js`, `test/run26.js` (style
-  validation), `test/run31.js`.
+  validation), `test/run31.js`, `test/run39.js` (secret scan, schema guard,
+  unknown-field preservation), `test/run40.js` (locator candidates/repair).

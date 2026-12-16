@@ -1,7 +1,9 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.36
+// @version      5.38
+// @note         v5.38: bounded locator candidates per target (stored at capture, evaluated at export, repairable from popover/panel — never auto-rebound) (#81)
+// @note         v5.37: export-only secret scan (free-text tokens redacted with counts, stored rows untouched) and a storage schemaVersion guard — newer-major data loads read-only/export-only, and unknown envelope/record fields survive saves (#81)
 // @note         v5.36: eat events that start inside Rapid Feedback chrome at window capture and replay a confined clone inside the shadow root — the host page hears nothing (no surface guessing, no coordinate or target lies needed), with the v5.35 presentation kept only as a fallback when a clone cannot be built or its inner target cannot be recovered; dialog[closedby=any] cancel is held when the causing press was in our chrome
 // @note         v5.35: absorb interactions inside the feedback popup and panel reliably over host modals — runs at document-start so window-capture handlers beat page scripts, covers focusin/focusout/blur focus-outside dismissers, restores native target/composedPath inside closed shadow roots, and stops UI events from bubbling out of chrome hosts
 // @note         v5.34: Terra-approved backlog from the 256-audit program (items 1-10, 12, 14-16 as amended; item 11 rejected, 13 deferred): stored rows validated on load and reconcile, export-time credential stripping (userinfo/fragment/extra params, JSON route) with capture-time bidi stripping, markdown fields fully sanitised with first-line forge guards, stable-id panel flush, Cut All version guard, popover-Cut identity guard, authored focus rings in both roots plus forced-colors support, two-tap-armed card delete with the armed style actually shipping to the panel, aria-modal claims removed (pointer-non-modal by design), keyboard pick completion + row previews + arrow-key drag, FAB lifecycle hardening (host-removal rebuild, timer arming, chromeHosts cleanup, safe-area offsets, coarse-pointer 16px fields, long-press reveal), anchor tick exception recovery + target observer + focusin wake, pointercancel drag cleanup, toast severity classification with 6s errors, per-suite harness isolation/timing/smoke tier, pattern owner docs in docs/patterns.md, and page-direction propagation into shadow hosts
@@ -860,6 +862,35 @@
 		return shortChain;
 	}
 
+	// Bounded alternative selectors for one element (#81): stored at capture
+	// alongside the primary, evaluated at export, and offered as an explicit
+	// repair when the primary stops resolving. Candidates are CSS-only and
+	// unique at capture by construction; evaluation later decides whether
+	// they still are. Never generated from machine ids or utility classes.
+	function selectorCandidates(el, primary) {
+		if (!el || el.nodeType !== 1 || !primary) return null;
+		const out = [];
+		const seen = new Set([primary]);
+		const push = (kind, value) => {
+			if (!value || value.length > 320 || seen.has(value) || out.length >= 6) return;
+			try { if (!resolvesUniquely(value, el)) return; } catch { return; }
+			seen.add(value);
+			out.push({ kind, value, matches: 1 });
+		};
+		const tag = el.tagName.toLowerCase();
+		const attrParts = collectAttrs(el);
+		const testPart = attrParts.find(p => /^\[(?:data-testid|data-test|data-cy)=/.test(p));
+		if (testPart) push('testid', testPart);
+		if (isMeaningfulId(el.id)) push('id', '#' + cssIdent(el.id));
+		for (const part of attrParts) push('attr', tag + part);
+		if (attrParts.length > 1) push('leaf', tag + attrParts.join(''));
+		const segments = primary.split(' > ');
+		if (segments.length > 3) push('chain', segments.slice(-3).join(' > '));
+		const suffix = positionalSuffix(el);
+		if (suffix && !primary.endsWith(suffix)) push('positional', primary + suffix);
+		return out.length ? out : null;
+	}
+
 	function framePathFor(el) {
 		const path = [];
 		let doc = el.ownerDocument || document;
@@ -1298,20 +1329,50 @@
 	// One derivation of everything an export says about a record. Both builders
 	// are formatters over this view, so adding a field cannot update only one.
 	const WHERE_SEGMENTS_MEMBER = 4;
+	function countSelector(root, selector) {
+		try { return root.querySelectorAll(selector).length; } catch { return -1; }
+	}
+	// Per-ref resolution status (#81): ok | ambiguous | missing | frame-isolated.
+	// A frame path that no longer resolves to a same-origin document is isolated,
+	// never silently evaluated against the top document.
+	function refSelectorStatus(ref, framePath) {
+		const doc = frameDocumentFor(framePath);
+		if (Array.isArray(framePath) && framePath.length && !doc) return 'frame-isolated';
+		const n = ref?.selector ? countSelector(doc || document, ref.selector) : 0;
+		return n === 1 ? 'ok' : n > 1 ? 'ambiguous' : 'missing';
+	}
+	function refCandidates(ref, framePath) {
+		if (!Array.isArray(ref?.selectorCandidates) || !ref.selectorCandidates.length) return null;
+		const doc = frameDocumentFor(framePath);
+		const isolated = Array.isArray(framePath) && framePath.length && !doc;
+		const root = doc || document;
+		return ref.selectorCandidates.map(c => ({
+			kind: c.kind,
+			value: c.value,
+			matchesAtCapture: c.matches ?? null,
+			matchesNow: isolated ? null : countSelector(root, c.value),
+		}));
+	}
+	function candidateMdLines(candidates, status, indent) {
+		if (!candidates?.length || (status !== 'missing' && status !== 'ambiguous')) return [];
+		return candidates.map(c => indent + 'Candidate [' + c.kind + ']: ' + mdInline(c.value) +
+			' (matches now: ' + (c.matchesNow == null ? 'not evaluated' : c.matchesNow) + ')');
+	}
+
 	function annotationView(a) {
 		const src = a.source || null;
 		const editorUrl = src?.ref ? editorUrlFor(src.file, src.line, src.column) : null;
 		// Ambiguity belongs to the document the selector was captured in, not to
 		// whichever document happens to be current at export time.
-		const root = frameDocumentFor(a.framePath) || document;
-		let ambiguous = false;
-		if (a.selector) {
-			try { ambiguous = root.querySelectorAll(a.selector).length > 1; } catch {}
-		}
+		const selectorStatus = refSelectorStatus(a, a.framePath);
+		const ambiguous = selectorStatus === 'ambiguous';
+		const candidates = refCandidates(a, a.framePath);
 		const d = a.destination;
 		const memberViews = (a.targets || []).map(t => ({
 			label: compactRefLabel(t),
 			where: compactAncestorChain(t.selector, WHERE_SEGMENTS_MEMBER),
+			selectorStatus: refSelectorStatus(t, t.framePath),
+			candidates: refCandidates(t, t.framePath),
 			frame: compactFramePath(t.framePath),
 			sourceRef: t.source?.ref || null,
 			component: componentTrail(t.source),
@@ -1328,9 +1389,13 @@
 			component: componentTrail(src),
 			editorUrl,
 			ambiguous,
+			selectorStatus,
+			candidates,
 			looks: annotationLooks(a),
 			destination: d ? {
 				where: compactAncestorChain(d.selector, WHERE_SEGMENTS_MEMBER),
+				selectorStatus: refSelectorStatus(d, d.framePath),
+				candidates: refCandidates(d, d.framePath),
 				frame: compactFramePath(d.framePath),
 				sourceRef: d.source?.ref || null,
 				component: componentTrail(d.source),
@@ -1518,6 +1583,44 @@
 		}).join('\n');
 	}
 
+	// Export-only secret scan (#81): safeUrl covers credentials in URLs, but
+	// free text (comments, element text, titles, attribute values) can still
+	// carry a leaked token into a pasted ticket. Conservative high-confidence
+	// token shapes only, applied at export time; stored rows are never
+	// rewritten and counts never include the secret itself.
+	const SECRET_PATTERNS = [
+		['private-key', /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g],
+		['private-key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/g],
+		['bearer-token', /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/gi],
+		['jwt', /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g],
+		['github-token', /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/g],
+		['api-key', /\bsk-(?:ant-|live-|test-)?[A-Za-z0-9_-]{20,}\b|\bsk_(?:live|test)_[A-Za-z0-9]{16,}\b|\brk_(?:live|test)_[A-Za-z0-9]{16,}\b/g],
+		['aws-access-key', /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g],
+		['slack-token', /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g],
+		['google-api-key', /\bAIza[0-9A-Za-z_-]{20,}\b/g],
+	];
+	function scanExportSecrets(text, counts) {
+		let out = String(text == null ? '' : text);
+		for (const [type, re] of SECRET_PATTERNS) {
+			re.lastIndex = 0;
+			out = out.replace(re, () => { counts[type] = (counts[type] || 0) + 1; return '[redacted:' + type + ']'; });
+		}
+		return out;
+	}
+	function exportSecretTotal(counts) {
+		return Object.values(counts).reduce((n, c) => n + c, 0);
+	}
+	function scanSecretsDeep(value, counts) {
+		if (typeof value === 'string') return scanExportSecrets(value, counts);
+		if (Array.isArray(value)) return value.map(v => scanSecretsDeep(v, counts));
+		if (isPlainObject(value)) {
+			const o = {};
+			for (const k of Object.keys(value)) o[scanExportSecrets(k, counts)] = scanSecretsDeep(value[k], counts);
+			return o;
+		}
+		return value;
+	}
+
 	// Stable ids let two tabs reconcile their copies instead of overwriting a
 	// whole-array snapshot. `crypto.randomUUID` is absent on insecure origins,
 	// so keep a bounded fallback.
@@ -1538,12 +1641,13 @@
 
 	function makeAnnotation(data, stored = false) {
 		const storedId = stored && typeof data.id === 'string' && data.id ? data.id : legacyStoredId(data);
-		return {
+		const rec = {
 			// Stored rows keep their identity; only a fresh capture mints a
 			// random id/ts. An id-less legacy row gets a deterministic one.
 			id: stored ? storedId : (data.id || annotationId()),
 			ts: stored ? (Number.isFinite(data.ts) ? data.ts : 0) : (data.ts || Date.now()),
 			selector: data.selector || '(general)',
+			selectorCandidates: data.selectorCandidates || null,
 			framePath: Array.isArray(data.framePath) ? data.framePath : null,
 			tag: data.tag || 'general',
 			text: stripBidi(data.text || ''),
@@ -1569,6 +1673,10 @@
 			destination: data.destination || null,
 			targets: data.targets || null
 		};
+		// Unknown fields on a stored row belong to a newer build: carry them
+		// through saves instead of silently stripping them (#81).
+		if (stored) preserveUnknownFields(rec, data);
+		return rec;
 	}
 
 	// --- Export: v5 format (text-first, Tweak: block, compact group refs) ---
@@ -1611,6 +1719,7 @@
 			}
 			if (v.looks) lines.push('Looks: ' + mdInline(formatLooks(v.looks)));
 			if (v.ambiguous) lines.push('⚠ Selector matches multiple elements right now — it may drift');
+			lines.push(...candidateMdLines(v.candidates, v.selectorStatus, ''));
 			if (v.where) lines.push('Where: ' + (a.inShadowRoot ? '(inside shadow root of <' + mdInline(a.shadowHost || 'host') + '>) ' : '') + mdInline(v.where));
 			if (v.frame) lines.push('Frame: ' + v.frame);
 			if (a.rect) lines.push('Rect: ' + a.rect.width + '\u00d7' + a.rect.height);
@@ -1626,6 +1735,7 @@
 					if (dv.component) lines.push('  Component: ' + mdInline(dv.component));
 				}
 				if (dv.looks) lines.push('  Looks: ' + mdInline(formatLooks(dv.looks)));
+				lines.push(...candidateMdLines(dv.candidates, dv.selectorStatus, '  '));
 			}
 			// Every selected element is actionable, so each one gets its own line with
 			// the selector a developer would need — not just a label.
@@ -1648,6 +1758,7 @@
 						if (mv.editorUrl) lines.push('    Open: ' + mv.editorUrl);
 					}
 					if (mv.looks) lines.push('    Looks: ' + mdInline(formatLooks(mv.looks)));
+					lines.push(...candidateMdLines(mv.candidates, mv.selectorStatus, '    '));
 				});
 			}
 			if (a.adjustedStyles && Object.keys(a.adjustedStyles).length) {
@@ -1656,7 +1767,15 @@
 			}
 			if (i < items.length - 1) lines.push('');
 		}
-		return lines.join('\n');
+		const counts = {};
+		const scanned = scanExportSecrets(lines.join('\n'), counts);
+		const total = exportSecretTotal(counts);
+		if (!total) return scanned;
+		const outLines = scanned.split('\n');
+		const legendAt = outLines.findIndex(l => l.startsWith('Legend:'));
+		outLines.splice(legendAt >= 0 ? legendAt + 1 : 1, 0,
+			'Redactions: ' + total + ' secret-like token(s) stripped from exported text');
+		return outLines.join('\n');
 	}
 
 	function jsonItem(a, v, pageUrl) {
@@ -1684,6 +1803,8 @@
 			adjustedStyles: a.adjustedStyles || null,
 			styleRestore: a.styleRestore || null,
 			selectorAmbiguous: v.ambiguous,
+			selectorStatus: v.selectorStatus || null,
+			selectorCandidates: v.candidates || null,
 			destination: a.destination ? {
 				selector: a.destination.selector,
 				framePath: a.destination.framePath || null,
@@ -1692,7 +1813,9 @@
 				a11y: a.destination.a11y,
 				source: sourceForJSON(a.destination.source),
 				looks: a.destination.looks || null,
-				where: v.destination.where || null
+				where: v.destination.where || null,
+				selectorStatus: v.destination.selectorStatus || null,
+				selectorCandidates: v.destination.candidates || null
 			} : null,
 			groupSize: v.members.length ? v.members.length + 1 : 1,
 			targets: a.targets ? a.targets.map((t, i) => ({
@@ -1702,6 +1825,8 @@
 				text: t.text || null,
 				a11y: t.a11y || null,
 				where: v.members[i].where || null,
+				selectorStatus: v.members[i].selectorStatus || null,
+				selectorCandidates: v.members[i].candidates || null,
 				rect: t.rect || null,
 				source: sourceForJSON(t.source),
 				editorUrl: v.members[i].editorUrl,
@@ -1715,7 +1840,7 @@
 		const bi = getBrowserInfo();
 		const vp = getViewport();
 		const pageUrl = items[0]?.url || location.href;
-		return {
+		const payload = {
 			session: {
 				pageTitle: document.title,
 				url: safeUrl(pageUrl),
@@ -1726,6 +1851,11 @@
 			},
 			items: items.map(a => jsonItem(a, annotationView(a), pageUrl))
 		};
+		const counts = {};
+		const scanned = scanSecretsDeep(payload, counts);
+		const total = exportSecretTotal(counts);
+		if (total) scanned.redactions = { secrets: total, byType: counts };
+		return scanned;
 	}
 
 	function fallbackCopy(text) {
@@ -1774,13 +1904,43 @@
 	}
 	function isPlainObject(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 	function storedString(v) { return v == null ? undefined : stripBidi(typeof v === 'string' ? v : String(v)); }
+	const CANDIDATE_KINDS = new Set(['testid', 'id', 'attr', 'leaf', 'chain', 'positional']);
+	function sanitizeCandidates(v) {
+		if (!Array.isArray(v)) return null;
+		const out = [];
+		for (const c of v) {
+			if (out.length >= 6 || !isPlainObject(c) || !CANDIDATE_KINDS.has(c.kind)) continue;
+			if (typeof c.value !== 'string' || !c.value || c.value.length > 320) continue;
+			out.push({ kind: c.kind, value: stripBidi(c.value), matches: Number.isFinite(c.matches) ? Math.max(0, Math.round(c.matches)) : 0 });
+		}
+		return out.length ? out : null;
+	}
 	function sanitizeRefObject(t) {
 		if (!isPlainObject(t) || typeof t.selector !== 'string') return null;
-		return { ...t, selector: stripBidi(t.selector), framePath: sanitizeFramePath(t.framePath), tag: storedString(t.tag), text: storedString(t.text), href: storedString(t.href), placeholder: storedString(t.placeholder), name: storedString(t.name), domId: storedString(t.domId), a11y: isPlainObject(t.a11y) ? t.a11y : null, source: isPlainObject(t.source) ? t.source : null, looks: isPlainObject(t.looks) ? t.looks : null, rect: isPlainObject(t.rect) ? t.rect : null };
+		return { ...t, selector: stripBidi(t.selector), framePath: sanitizeFramePath(t.framePath), selectorCandidates: sanitizeCandidates(t.selectorCandidates), tag: storedString(t.tag), text: storedString(t.text), href: storedString(t.href), placeholder: storedString(t.placeholder), name: storedString(t.name), domId: storedString(t.domId), a11y: isPlainObject(t.a11y) ? t.a11y : null, source: isPlainObject(t.source) ? t.source : null, looks: isPlainObject(t.looks) ? t.looks : null, rect: isPlainObject(t.rect) ? t.rect : null };
 	}
 	function sanitizeFramePath(v) {
 		if (!Array.isArray(v)) return null;
 		return v.filter(f => isPlainObject(f) && typeof f.selector === 'string').map(f => ({ selector: stripBidi(f.selector) }));
+	}
+	const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+	function cleanUnknownValue(v, depth) {
+		if (typeof v === 'string') return stripBidi(v);
+		if (Array.isArray(v)) return depth >= 8 ? v : v.map(x => cleanUnknownValue(x, depth + 1));
+		if (isPlainObject(v)) {
+			if (depth >= 8) return v;
+			const o = {};
+			for (const k of Object.keys(v)) if (!DANGEROUS_KEYS.has(k)) o[k] = cleanUnknownValue(v[k], depth + 1);
+			return o;
+		}
+		return v;
+	}
+	function preserveUnknownFields(target, source) {
+		if (!isPlainObject(source)) return;
+		for (const k of Object.keys(source)) {
+			if (k in target || DANGEROUS_KEYS.has(k)) continue;
+			target[k] = cleanUnknownValue(source[k], 0);
+		}
 	}
 	// Validate one stored row's SHAPES before makeAnnotation copies them:
 	// wrong-typed containers (targets as a string, adjustedStyles as a list)
@@ -1795,6 +1955,7 @@
 			if (f in out) out[f] = storedString(out[f]);
 		}
 		out.framePath = sanitizeFramePath(row.framePath);
+		out.selectorCandidates = sanitizeCandidates(row.selectorCandidates);
 		out.targets = Array.isArray(row.targets) ? row.targets.map(sanitizeRefObject).filter(Boolean) : null;
 		out.destination = isPlainObject(row.destination) ? sanitizeRefObject(row.destination) : null;
 		out.adjustedStyles = isPlainObject(row.adjustedStyles)
@@ -1825,6 +1986,25 @@
 	let corruptBackedUp = false;
 	let storageUnavailable = false;
 	let storageWarningShown = false;
+	// Storage schema guard (#81): envelope schemaVersion, missing means 1
+	// (every pre-guard install). A newer major loads export-only/read-only:
+	// old code must never overwrite or field-strip data it cannot understand.
+	const SCHEMA_VERSION = 1;
+	let schemaReadOnly = false;
+	let schemaWarningShown = false;
+	let envelopeExtra = {};
+	function enterSchemaReadOnly(version) {
+		schemaReadOnly = true;
+		if (!schemaWarningShown) {
+			schemaWarningShown = true;
+			showToast('Saved data uses a newer format (v' + version + ') \u2014 read-only; update Rapid Feedback to edit', 'error');
+		}
+	}
+	function applyStoredMeta(stored) {
+		if (!stored) return;
+		if (isPlainObject(stored.extra)) envelopeExtra = stored.extra;
+		if (stored.schemaVersion > SCHEMA_VERSION) enterSchemaReadOnly(stored.schemaVersion);
+	}
 
 	// Parsing is separate from reading so a cross-tab `storage` event can use its
 	// own newValue instead of re-reading (and so both paths recover corruption).
@@ -1834,7 +2014,21 @@
 			const parsed = JSON.parse(raw);
 			const rows = annotationRowsFromPayload(parsed);
 			if (!Array.isArray(rows)) return null;
-			return { rows, deleted: Array.isArray(parsed?.deleted) ? parsed.deleted : [] };
+			const isEnvelope = isPlainObject(parsed);
+			const extra = {};
+			if (isEnvelope) {
+				for (const k of Object.keys(parsed)) {
+					if (k === 'annotations' || k === 'deleted' || k === 'schemaVersion' || DANGEROUS_KEYS.has(k)) continue;
+					extra[k] = parsed[k];
+				}
+			}
+			const v = isEnvelope ? parsed.schemaVersion : undefined;
+			return {
+				rows,
+				deleted: Array.isArray(parsed?.deleted) ? parsed.deleted : [],
+				schemaVersion: Number.isFinite(v) ? v : 1,
+				extra,
+			};
 		} catch { return null; }
 	}
 
@@ -1872,6 +2066,7 @@
 			recoverCorrupt(rawStored);
 			return;
 		}
+		applyStoredMeta(stored);
 		deletedIds = new Set(stored.deleted);
 		// Rows we could not trust are excluded from the session, but the raw
 		// blob is preserved before any later save overwrites it.
@@ -1886,6 +2081,7 @@
 			if (raw) recoverCorrupt(raw);
 			return;
 		}
+		applyStoredMeta(stored);
 		const byId = new Map();
 		for (const a of annotations) byId.set(a.id, a);
 		let skippedRows = 0;
@@ -1923,9 +2119,19 @@
 			// rolling back every edit. (Quota failures below still roll back.)
 			return true;
 		}
+		if (schemaReadOnly) {
+			if (!quietFail) showToast('Saved data uses a newer format \u2014 update Rapid Feedback to edit', 'error');
+			return false;
+		}
 		try {
 			reconcileStored();
+			if (schemaReadOnly) {
+				if (!quietFail) showToast('Saved data uses a newer format \u2014 update Rapid Feedback to edit', 'error');
+				return false;
+			}
 			localStorage.setItem(STORAGE_KEY, JSON.stringify({
+				schemaVersion: SCHEMA_VERSION,
+				...envelopeExtra,
 				annotations,
 				deleted: [...deletedIds].slice(-DELETED_MAX)
 			}));
@@ -1948,6 +2154,11 @@
 	// (same identities, restored fields) so live references held by an open
 	// popover still resolve after a failed save.
 	function commit(mutator, opts) {
+		if (schemaReadOnly) {
+			if (!opts?.quietFail) showToast('Saved data uses a newer format \u2014 update Rapid Feedback to edit', 'error');
+			if (panelRoot) renderPanel();
+			return { ok: false, result: undefined, readOnly: true };
+		}
 		const snapshot = annotations.map(a => ({ ref: a, copy: { ...a } }));
 		const deletedSnapshot = new Set(deletedIds);
 		const result = mutator();
@@ -3068,6 +3279,29 @@ ${COMMON_CSS}
 					name.className = 'rf-sel-name';
 					name.textContent = '○ ' + compactRefLabel(ref) + ' (not found)';
 					name.title = ref.selector || 'Could not resolve selector';
+					// Repair (#81): a stored candidate that uniquely re-resolves under
+					// the same tag/text sanity as reopen is offered explicitly; the
+					// repaired selector joins the draft and persists only on Submit.
+					const repairCands = (ref.selectorCandidates || [])
+						.map(c => ({ c, el: resolveStoredMember({ ...ref, selector: c.value }) }))
+						.filter(x => x.el).slice(0, 3);
+					for (const { c, el } of repairCands) {
+						const repair = document.createElement('button');
+						repair.className = 'rf-sel-act';
+						repair.textContent = 'Repair';
+						repair.title = 'Use ' + c.kind + ' selector: ' + c.value;
+						repair.setAttribute('aria-label', 'Repair member selector with ' + c.kind + ' candidate');
+						repair.addEventListener('click', () => {
+							touchDraft();
+							// No ref mutation: Submit recaptures from the live element,
+							// so Cancel leaves the stored row exactly as it was.
+							missingMembers.splice(i, 1);
+							members.push(el);
+							syncSelection();
+							showToast('Selector repaired in draft');
+						});
+						row.appendChild(repair);
+					}
 					const del = document.createElement('button');
 					del.className = 'rf-sel-act';
 					del.textContent = '×';
@@ -3432,6 +3666,9 @@ ${COMMON_CSS}
 		// The non-primary members, frozen into the shape the export and storage use.
 		function memberRefs() {
 			const refs = members.slice(1).filter(m => m.isConnected).map(captureRef).concat(missingMembers);
+			// Candidate storage is capped per annotation: a large similar-set
+			// would multiply candidate bytes by group size for little repair value.
+			if (members.length > 10) for (const r of refs) r.selectorCandidates = null;
 			return refs.length ? refs : null;
 		}
 
@@ -3478,7 +3715,7 @@ ${COMMON_CSS}
 			if (!comment && !Object.keys(adjustedStyles).length) { showToast('Please enter a comment or adjust a style'); return; }
 			const annotationData = buildAnnotationData(comment);
 			let written = null;
-			const saved = persist(() => {
+			const { ok: saved, readOnly: savedReadOnly } = commit(() => {
 				// Replace by identity, not raw index: the panel can delete other
 				// rows while this popover is open, shifting indices. If the
 				// original record is gone, append instead of overwriting a
@@ -3498,8 +3735,8 @@ ${COMMON_CSS}
 				if (at >= 0) annotations[at] = replacement;
 				else if (previous) annotations[initial.editIndex] = replacement;
 				else annotations.push(replacement);
-			}, null, { quietFail: true });
-			if (!saved) { showToast('Not saved \u2014 storage full; export before closing', 'error'); return; }
+			}, { quietFail: true });
+			if (!saved) { showToast(savedReadOnly ? 'Not saved \u2014 saved data uses a newer format; update Rapid Feedback' : 'Not saved \u2014 storage full; export before closing', 'error'); return; }
 			keepStyles();
 			hidePopover();
 			showToast('Saved');
@@ -3627,8 +3864,10 @@ ${COMMON_CSS}
 	// so labels/hints never have to parse values back out of an escaped selector.
 	function captureRef(el) {
 		const styles = getComputedStyles(el);
+		const selector = describeElement(el);
 		return {
-			selector: describeElement(el),
+			selector,
+			selectorCandidates: selectorCandidates(el, selector),
 			framePath: framePathFor(el),
 			tag: el.tagName.toLowerCase(),
 			text: stripBidi(getTextSnippet(el)),
@@ -4352,6 +4591,27 @@ ${COMMON_CSS}
 				revBtn.addEventListener('click', () => revertSavedTweaks(a));
 				right.appendChild(revBtn);
 			}
+			// Primary repair (#81): the popover cannot open on a lost primary, so
+			// the panel offers a stored candidate that uniquely re-resolves under
+			// the same tag/text sanity as reopen. Explicit click only.
+			if (a.url === location.href && a.selectorCandidates?.length && !resolveStoredMember(a)) {
+				const cand = a.selectorCandidates
+					.map(c => ({ c, el: resolveStoredMember({ ...a, selector: c.value }) }))
+					.find(x => x.el);
+				if (cand) {
+					const repairBtn = document.createElement('button');
+					repairBtn.className = 'rf-btn-icon';
+					repairBtn.textContent = 'Repair';
+					repairBtn.style.cssText = 'font-size:10px;width:auto;padding:0 6px';
+					repairBtn.title = 'Selector no longer resolves. Use ' + cand.c.kind + ' candidate: ' + cand.c.value;
+					repairBtn.setAttribute('aria-label', 'Repair selector with ' + cand.c.kind + ' candidate');
+					repairBtn.addEventListener('click', (e) => {
+						e.stopPropagation();
+						editAnnotationById(a.id, (row) => { row.selector = cand.c.value; }, 'Selector repaired');
+					});
+					right.appendChild(repairBtn);
+				}
+			}
 			const editBtn = document.createElement('button');
 			editBtn.className = 'rf-btn-icon';
 			editBtn.setAttribute('data-idx', String(i));
@@ -4776,13 +5036,15 @@ ${COMMON_CSS}
 	function capturableEl(el) {
 		const styles = getComputedStyles(el);
 		const shadowRoot = el.getRootNode?.();
+		const selector = describeElement(el);
 		const data = {
 			// A selector rooted inside a shadow tree cannot be resolved from the
 			// document; recording the host keeps the export honest about that.
 			inShadowRoot: !!shadowRoot?.host,
 			shadowHost: shadowRoot?.host?.tagName?.toLowerCase() || null,
 			piercedLayer: lastPiercedLayer ? (classNameOf(lastPiercedLayer).split(/\s+/)[0] || lastPiercedLayer.tagName.toLowerCase()) : null,
-			selector: describeElement(el),
+			selector,
+			selectorCandidates: selectorCandidates(el, selector),
 			framePath: framePathFor(el),
 			tag: el.tagName.toLowerCase(),
 			text: stripBidi(getTextSnippet(el)),
