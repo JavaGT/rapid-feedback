@@ -36,6 +36,7 @@ const SUITES = [
 	['run35', require('./run35')],
 	['run36', require('./run36')],
 	['run37', require('./run37')],
+	['run38', require('./run38')],
 	['run39', require('./run39')],
 	['run40', require('./run40')],
 	['run41', require('./run41')],

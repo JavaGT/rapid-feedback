@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.40
+// @version      5.41
+// @note         v5.41: mobile/touch UX — coarse-pointer first-run FAB + one-time hint, 44px targets and safe-area panel chrome, 60dvh popover cap, visual-viewport placement authority (scale-1 only), no textarea autofocus on touch, long-press hold preview + contextmenu suppression, two-tap pick confirm and dirty-Cancel arm on coarse pointers, and an annotate aim mode from the panel empty state; every change is coarse-gated, desktop contracts untouched
 // @note         v5.40: session draft recovery — a dirty popover draft mirrors to sessionStorage (debounced + pagehide flush) and reloads behind the FAB return state, never auto-opened; cleared on Submit/Cut/Cancel (#81)
 // @note         v5.39: pick/state aria-live announcements for transitions focus does not speak (fresh-open target, zoom/promote, selection counts, missing-on-reopen, pick cancel) (#81)
 // @note         v5.38: bounded locator candidates per target (stored at capture, evaluated at export, repairable from popover/panel — never auto-rebound) (#81)
@@ -158,6 +159,12 @@
 	];
 	const STORAGE_KEY = 'scope_feedback_annotations';
 	const POPOVER_OFFSET_KEY = 'rf_popover_offset_v1';
+	const COARSE_HINT_KEY = 'rf_coarse_hint_v1';
+	// The one JS coarse check (CSS media queries already use it for 16px
+	// fields). matchMedia, never UA sniffing — iPadOS lies in its UA.
+	function isCoarsePointer() {
+		try { return !!window.matchMedia?.('(pointer: coarse)').matches; } catch { return false; }
+	}
 	const DRAG_THRESHOLD_PX = 4;
 	const TEXT_MAX = 150;
 	const POPOVER_W = 320;
@@ -2449,7 +2456,7 @@
 	function shadowStyle() {
 		const s = document.createElement('style');
 		s.textContent = `
-:host{all:initial}
+:host{all:initial;touch-action:manipulation}
 :host([${RF_PASSTHROUGH_ATTR}]),:host([${RF_PASSTHROUGH_ATTR}]) *{pointer-events:none !important}
 *,*::before,*::after{box-sizing:border-box}
 `;
@@ -2465,13 +2472,14 @@
 .rf-btn.rf-btn-armed,.rf-btn-icon.rf-btn-armed{border-color:#c0392b;background:#fdecea;color:#992b1f;font-weight:600}
 :focus-visible{outline:2px solid #1f7a4a;outline-offset:2px}
 @media (forced-colors: active){:focus-visible{outline-color:Highlight}.rf-btn-armed{border-color:Highlight}}
-@media (pointer: coarse){textarea.rf-popover-ta,.rf-styles-grid input,input{font-size:16px}}
+@media (pointer: coarse){textarea.rf-popover-ta,.rf-styles-grid input,input{font-size:16px}.rf-btn{min-height:44px}.rf-cat-btn{min-height:36px}.rf-tab-btn{min-height:40px}.rf-zoom-row button{min-width:40px;min-height:40px}.rf-sel-act{min-width:40px;min-height:40px}.rf-btn-icon{min-width:44px;min-height:44px}.rf-drag-handle{height:40px}}
 @media (forced-colors: active){:focus-visible{outline-color:Highlight}.rf-btn-armed{border-color:Highlight}.rf-cat-btn.active{border-color:Highlight;color:Highlight}.rf-tab-btn.active{color:Highlight}}
 `;
 	function popoverStyles() {
 		return `
 ${COMMON_CSS}
 .rf-popover{width:min(${POPOVER_W}px, calc(100vw - 2 * ${POPOVER_INSETS.pad}px));max-height:calc(100dvh - 2 * ${POPOVER_INSETS.pad}px);overflow-y:auto;background:#fff;border:1px solid #d7dfe5;border-radius:12px;padding:16px;box-shadow:0 14px 45px rgba(23,32,45,0.18);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#18212b;pointer-events:auto}
+@media (pointer: coarse){.rf-popover{max-height:min(calc(100dvh - 16px),60dvh)}}
 .rf-drag-handle{display:flex;justify-content:center;align-items:center;height:8px;margin:-6px 0 8px;cursor:grab;border-radius:6px;touch-action:none}
 .rf-drag-handle::before{content:'';width:36px;height:4px;border-radius:2px;background:#d7dfe5}
 .rf-drag-handle:hover::before{background:#b9c6cf}
@@ -2525,12 +2533,12 @@ ${COMMON_CSS}
 	function panelStyles() {
 		return `
 ${COMMON_CSS}
-.rf-panel{width:min(${PANEL_W}px, 100vw);max-width:100vw;height:100dvh;background:#f7f9fa;color:#18212b;display:flex;flex-direction:column;font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;border-left:1px solid #d7dfe5;box-shadow:-14px 0 45px rgba(23,32,45,0.10);pointer-events:auto}
-.rf-panel-header{display:flex;align-items:center;gap:8px;padding:14px 16px;border-bottom:1px solid #e3e9ee;flex-shrink:0}
+.rf-panel{width:min(${PANEL_W}px, 100vw);max-width:100vw;height:var(--rf-vh,100dvh);background:#f7f9fa;color:#18212b;display:flex;flex-direction:column;font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;border-left:1px solid #d7dfe5;box-shadow:-14px 0 45px rgba(23,32,45,0.10);pointer-events:auto}
+.rf-panel-header{display:flex;align-items:center;gap:8px;padding:calc(14px + env(safe-area-inset-top)) 16px 14px;border-bottom:1px solid #e3e9ee;flex-shrink:0}
 .rf-panel-header h2{margin:0;font-size:18px;font-weight:700;flex:1}
 .rf-panel-toolbar{display:flex;gap:6px;padding:8px 16px;border-bottom:1px solid #e3e9ee;flex-shrink:0;flex-wrap:wrap}
 .rf-panel-list{flex:1;overflow-y:auto;padding:10px 12px}
-.rf-panel-footer{border-top:1px solid #e3e9ee;padding:10px 12px;flex-shrink:0}
+.rf-panel-footer{border-top:1px solid #e3e9ee;padding:10px 12px calc(10px + env(safe-area-inset-bottom));flex-shrink:0}
 .rf-card{background:#fff;border:1px solid #dce3e8;border-radius:12px;padding:12px;margin-bottom:8px;box-shadow:0 2px 8px rgba(23,32,45,0.05)}
 .rf-card-title{font-size:12px;font-weight:600;color:#18212b}
 .rf-card-cat{font-size:9px;padding:2px 7px;border-radius:10px;background:#dff7e9;color:#146331}
@@ -2577,7 +2585,7 @@ ${COMMON_CSS}
 			host.remove();
 			chromeHosts.delete(host);
 			layoutToasts();
-		}, isError ? 6000 : 2000);
+		}, isError ? 6000 : kind === 'hint' ? 5000 : 2000);
 	}
 
 	// Pick/state announcements (#81): one persistent polite live region for
@@ -2749,6 +2757,11 @@ ${COMMON_CSS}
 			if (fabHovered()) { scheduleConcealFab(); return; }
 			if (hasAnnotations()) return;
 			if (draftPending) return;
+			// Touch first run: a concealed FAB has no reveal path (corner hover
+			// is mouse-only), so on coarse pointers it stays parked until the
+			// first annotation — after which the hasAnnotations bail above
+			// keeps it revealed, as on desktop.
+			if (isCoarsePointer()) { scheduleConcealFab(); return; }
 			if (popoverEl || pickMode || (panelEl && panelEl.style.display !== 'none')) return;
 			concealFab();
 		}, FAB_GRACE_MS);
@@ -2797,6 +2810,22 @@ ${COMMON_CSS}
 		return popoverRoot?.querySelector('.rf-popover')?.offsetHeight || 480;
 	}
 
+	// Placement authority for the popover/panel: the visual viewport when it is
+	// unscaled (the keyboard-open case, where innerHeight lies), else the
+	// layout viewport (pinch zoom, where fixed positioning ignores vv scale).
+	// Trusting vv.height unconditionally would break pinch-safe placement.
+	function viewportBox() {
+		const vv = window.visualViewport;
+		if (vv && Math.abs((vv.scale || 1) - 1) < 0.01 && vv.height > 0) {
+			return { top: vv.offsetTop || 0, left: vv.offsetLeft || 0, width: vv.width, height: vv.height };
+		}
+		return { top: 0, left: 0, width: innerWidth, height: innerHeight };
+	}
+	function syncPanelViewport() {
+		if (panelEl) { try { panelEl.style.setProperty('--rf-vh', viewportBox().height + 'px'); } catch {} }
+	}
+	window.visualViewport?.addEventListener('resize', syncPanelViewport);
+
 	// Place the popover for `targetRect`: honor the user's dragged offset when one
 	// is set (clamped to the viewport), otherwise the automatic placement.
 	// `freshSide` re-chooses the branch (open/zoom/reset); anchor-follow passes
@@ -2805,8 +2834,9 @@ ${COMMON_CSS}
 		const { gap, pad } = POPOVER_INSETS;
 		const r = targetRect;
 		const h = popoverH || 480;
-		const clampTop = (v) => clamp(v, pad, Math.max(pad, innerHeight - h - pad));
-		const clampLeft = (v) => clamp(v, pad, Math.max(pad, innerWidth - POPOVER_W - pad));
+		const vb = viewportBox();
+		const clampTop = (v) => clamp(v, vb.top + pad, Math.max(vb.top + pad, vb.top + vb.height - h - pad));
+		const clampLeft = (v) => clamp(v, vb.left + pad, Math.max(vb.left + pad, vb.left + vb.width - POPOVER_W - pad));
 		if (!freshSide && popoverSide && popoverSide !== 'overlap') {
 			if (popoverSide === 'below') return { top: clampTop(r.bottom + gap), left: clampLeft(r.left) };
 			if (popoverSide === 'above') return { top: clampTop(r.top - h - gap), left: clampLeft(r.left) };
@@ -2822,9 +2852,10 @@ ${COMMON_CSS}
 		if (popoverOffset) {
 			const h = popoverH || measurePopover();
 			const { pad } = POPOVER_INSETS;
+			const vb = viewportBox();
 			applyPopoverPosition(host,
-				clamp(popoverOffset.y, pad, Math.max(pad, innerHeight - h - pad)),
-				clamp(popoverOffset.x, pad, Math.max(pad, innerWidth - POPOVER_W - pad)));
+				clamp(popoverOffset.y, vb.top + pad, Math.max(vb.top + pad, vb.top + vb.height - h - pad)),
+				clamp(popoverOffset.x, vb.left + pad, Math.max(vb.left + pad, vb.left + vb.width - POPOVER_W - pad)));
 			return;
 		}
 		const pos = resolvePopoverPos(targetRect, popoverH, freshSide);
@@ -2848,13 +2879,16 @@ ${COMMON_CSS}
 
 	function placePopover(targetRect, popoverW, popoverH) {
 		const { gap, pad } = POPOVER_INSETS;
+		const vb = viewportBox();
+		const vbBottom = vb.top + vb.height;
+		const vbRight = vb.left + vb.width;
 		const r = targetRect;
-		if (r.bottom + popoverH + gap + pad <= innerHeight) return { top: r.bottom + gap, left: clamp(r.left, pad, innerWidth - popoverW - pad), side: 'below' };
-		if (r.top - popoverH - gap >= pad) return { top: r.top - popoverH - gap, left: clamp(r.left, pad, innerWidth - popoverW - pad), side: 'above' };
-		if (r.right + popoverW + gap + pad <= innerWidth) return { top: clamp(r.top, pad, innerHeight - popoverH - pad), left: r.right + gap, side: 'right' };
-		if (r.left - popoverW - gap >= pad) return { top: clamp(r.top, pad, innerHeight - popoverH - pad), left: r.left - popoverW - gap, side: 'left' };
-		const bestY = r.top > innerHeight / 2 ? r.top - popoverH - gap : r.bottom + gap;
-		return { top: clamp(bestY, pad, innerHeight - popoverH - pad), left: clamp(r.left, pad, innerWidth - popoverW - pad), side: 'overlap' };
+		if (r.bottom + popoverH + gap + pad <= vbBottom) return { top: r.bottom + gap, left: clamp(r.left, vb.left + pad, vbRight - popoverW - pad), side: 'below' };
+		if (r.top - popoverH - gap >= vb.top + pad) return { top: r.top - popoverH - gap, left: clamp(r.left, vb.left + pad, vbRight - popoverW - pad), side: 'above' };
+		if (r.right + popoverW + gap + pad <= vbRight) return { top: clamp(r.top, vb.top + pad, vbBottom - popoverH - pad), left: r.right + gap, side: 'right' };
+		if (r.left - popoverW - gap >= vb.left + pad) return { top: clamp(r.top, vb.top + pad, vbBottom - popoverH - pad), left: r.left - popoverW - gap, side: 'left' };
+		const bestY = r.top > vb.top + vb.height / 2 ? r.top - popoverH - gap : r.bottom + gap;
+		return { top: clamp(bestY, vb.top + pad, vbBottom - popoverH - pad), left: clamp(r.left, vb.left + pad, vbRight - popoverW - pad), side: 'overlap' };
 	}
 
 	// Rect used when the anchor target is gone (e.g. the page re-rendered under
@@ -2862,7 +2896,8 @@ ${COMMON_CSS}
 	// the top of the viewport. Edge policy lives in POPOVER_INSETS.
 	function centeredFallbackRect() {
 		const { pad } = POPOVER_INSETS;
-		return { top: 80, bottom: 80, left: Math.max(pad, (innerWidth - POPOVER_W) / 2), right: Math.max(pad, (innerWidth + POPOVER_W) / 2) };
+		const vb = viewportBox();
+		return { top: vb.top + 80, bottom: vb.top + 80, left: Math.max(vb.left + pad, vb.left + (vb.width - POPOVER_W) / 2), right: Math.max(vb.left + pad, vb.left + (vb.width + POPOVER_W) / 2) };
 	}
 
 	// The popover and outline are position:fixed, so a scroll or layout shift slides
@@ -2887,7 +2922,8 @@ ${COMMON_CSS}
 				}
 				const r = getFixedRect(el);
 				const popH = measurePopover();
-				const key = r.top + ':' + r.left + ':' + r.width + ':' + r.height + ':' + innerWidth + ':' + innerHeight + ':' + popH;
+				const vb = viewportBox();
+				const key = r.top + ':' + r.left + ':' + r.width + ':' + r.height + ':' + vb.top + ':' + vb.height + ':' + vb.left + ':' + vb.width + ':' + popH;
 				if (key !== anchor.last) {
 					anchor.last = key;
 					changed = true;
@@ -3096,9 +3132,10 @@ ${COMMON_CSS}
 			e.stopPropagation();
 			const base = popoverOffset || currentAutoPosition(host);
 			const { pad } = POPOVER_INSETS;
+			const vb = viewportBox();
 			popoverOffset = {
-				x: clamp(base.x + dx, pad, Math.max(pad, innerWidth - POPOVER_W - pad)),
-				y: clamp(base.y + dy, pad, Math.max(pad, innerHeight - measurePopover() - pad)),
+				x: clamp(base.x + dx, vb.left + pad, Math.max(vb.left + pad, vb.left + vb.width - POPOVER_W - pad)),
+				y: clamp(base.y + dy, vb.top + pad, Math.max(vb.top + pad, vb.top + vb.height - measurePopover() - pad)),
 			};
 			applyPopoverPosition(host, popoverOffset.y, popoverOffset.x);
 			savePopoverOffset();
@@ -3589,7 +3626,7 @@ ${COMMON_CSS}
 		const ta = document.createElement('textarea');
 		ta.className = 'rf-popover-ta';
 		ta.setAttribute('aria-label', 'Feedback comment');
-		ta.placeholder = 'What should change? (⌘/Ctrl+Enter to submit)';
+		ta.placeholder = isCoarsePointer() ? 'What should change?' : 'What should change? (⌘/Ctrl+Enter to submit)';
 		if (initial?.comment) ta.value = initial.comment;
 		commentBody.appendChild(ta);
 
@@ -3917,7 +3954,19 @@ ${COMMON_CSS}
 		const cancelBtn = document.createElement('button');
 		cancelBtn.className = 'rf-btn';
 		cancelBtn.textContent = 'Cancel';
-		cancelBtn.addEventListener('click', cancelPopover);
+		cancelBtn.addEventListener('click', () => {
+			// Touch fat-finger guard: a dirty draft needs a second tap to
+			// discard (the proven armed-delete pattern); pristine drafts
+			// and fine pointers keep the immediate cancel.
+			if (isCoarsePointer() && draftDirty() && !cancelBtn.classList.contains('rf-btn-armed')) {
+				const original = cancelBtn.textContent;
+				cancelBtn.classList.add('rf-btn-armed');
+				cancelBtn.textContent = 'Tap again to discard';
+				setTimeout(() => { if (cancelBtn.isConnected) { cancelBtn.classList.remove('rf-btn-armed'); cancelBtn.textContent = original; } }, 3000);
+				return;
+			}
+			cancelPopover();
+		});
 		const cutBtn = document.createElement('button');
 		cutBtn.className = 'rf-btn';
 		cutBtn.textContent = 'Cut';
@@ -4013,7 +4062,9 @@ ${COMMON_CSS}
 			}
 		}
 		syncFabPresentation();
-		ta.focus({ preventScroll: true });
+		// On touch the keyboard would open before the user can verify the
+		// target (and can cover Submit); tapping the field focuses it.
+		if (!isCoarsePointer()) ta.focus({ preventScroll: true });
 	}
 
 	// A group is just the multi-member case of an annotation, so it reuses the same
@@ -4220,9 +4271,10 @@ ${COMMON_CSS}
 			if (!moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
 			moved = true;
 			const { pad } = POPOVER_INSETS;
+			const vb = viewportBox();
 			popoverOffset = {
-				x: clamp(base.x + dx, pad, Math.max(pad, innerWidth - POPOVER_W - pad)),
-				y: clamp(base.y + dy, pad, Math.max(pad, innerHeight - measurePopover() - pad)),
+				x: clamp(base.x + dx, vb.left + pad, Math.max(vb.left + pad, vb.left + vb.width - POPOVER_W - pad)),
+				y: clamp(base.y + dy, vb.top + pad, Math.max(vb.top + pad, vb.top + vb.height - measurePopover() - pad)),
 			};
 			applyPopoverPosition(host, popoverOffset.y, popoverOffset.x);
 		};
@@ -4264,7 +4316,8 @@ ${COMMON_CSS}
 	// unreachable for the synthetic rect, as today.
 	function currentAutoPosition(host) {
 		const el = anchor?.getTarget?.() || null;
-		const r = el?.isConnected ? getFixedRect(el) : { bottom: 80, left: Math.max(POPOVER_INSETS.pad, (innerWidth - POPOVER_W) / 2), right: Math.max(POPOVER_INSETS.pad, (innerWidth + POPOVER_W) / 2), top: 80 };
+		const vb = viewportBox();
+		const r = el?.isConnected ? getFixedRect(el) : { bottom: vb.top + 80, left: Math.max(vb.left + POPOVER_INSETS.pad, vb.left + (vb.width - POPOVER_W) / 2), right: Math.max(vb.left + POPOVER_INSETS.pad, vb.left + (vb.width + POPOVER_W) / 2), top: vb.top + 80 };
 		const pos = resolvePopoverPos(r, measurePopover(), false);
 		return { x: pos.left, y: pos.top };
 	}
@@ -4319,7 +4372,9 @@ ${COMMON_CSS}
 		helpBtn.textContent = '?';
 		helpBtn.setAttribute('aria-label', 'Show feedback gestures');
 		helpBtn.title = 'Show feedback gestures';
-		helpBtn.addEventListener('click', () => showToast(CHORD_HINT + ' · long-press · Alt+Shift+E · double-tap opens this panel · Alt+Shift+R returns the popover'));
+		helpBtn.addEventListener('click', () => showToast(isCoarsePointer()
+			? 'Tap \u270f \u2192 Add feedback \u2192 tap a target \u00b7 or long-press an element \u00b7 \u2713 saves'
+			: CHORD_HINT + ' · long-press · Alt+Shift+E · double-tap opens this panel · Alt+Shift+R returns the popover'));
 		header.appendChild(h2);
 		header.appendChild(count);
 		header.appendChild(helpBtn);
@@ -4571,7 +4626,7 @@ ${COMMON_CSS}
 		const genTa = document.createElement('textarea');
 		genTa.className = 'rf-popover-ta';
 		genTa.style.cssText = 'min-height:44px;margin-bottom:6px';
-		genTa.placeholder = 'Quick feedback\u2026 Ctrl+Enter sends';
+		genTa.placeholder = isCoarsePointer() ? 'Quick feedback\u2026' : 'Quick feedback\u2026 Ctrl+Enter sends';
 		genTa.setAttribute('aria-label', 'Quick feedback');
 		const genBtn = document.createElement('button');
 		genBtn.className = 'rf-btn';
@@ -4704,9 +4759,20 @@ ${COMMON_CSS}
 		if (!rows.length) {
 			const empty = document.createElement('div');
 			empty.className = 'rf-empty';
-			empty.textContent = annotations.length
-				? 'No feedback in this category.'
-				: 'No annotations yet. ' + CHORD_HINT + ' any element.';
+			if (!annotations.length && isCoarsePointer()) {
+				empty.textContent = 'No annotations yet. Long-press any element, or aim with a tap:';
+				const aimBtn = document.createElement('button');
+				aimBtn.className = 'rf-btn';
+				aimBtn.textContent = 'Add feedback';
+				aimBtn.style.marginTop = '10px';
+				aimBtn.addEventListener('click', () => { closePanel(); enterPick('annotate', null, null, { fromPanel: true }); });
+				empty.appendChild(document.createElement('br'));
+				empty.appendChild(aimBtn);
+			} else {
+				empty.textContent = annotations.length
+					? 'No feedback in this category.'
+					: 'No annotations yet. ' + CHORD_HINT + ' any element.';
+			}
 			list.appendChild(empty);
 			restoreListFocus();
 			return;
@@ -4832,13 +4898,14 @@ ${COMMON_CSS}
 		ensurePanelShell();
 		raiseChrome(panelEl);
 		panelEl.style.setProperty('display', 'block', 'important');
+		syncPanelViewport();
 		renderPanelList();
 		// Record the return target BEFORE syncFabPresentation: at narrow widths
 		// that sync conceals the (focused) FAB, and hiding the focused element
 		// drops focus to <body> before it could be recorded.
 		panelReturnFocus = document.activeElement === panelEl ? null : returnFocusTarget();
 		syncFabPresentation();
-		if (!popoverEl) panelRoot?.querySelector('.rf-panel-header [aria-label="Close feedback panel"]')?.focus({ preventScroll: true });
+		if (!popoverEl && !isCoarsePointer()) panelRoot?.querySelector('.rf-panel-header [aria-label="Close feedback panel"]')?.focus({ preventScroll: true });
 	}
 
 	function closePanel() {
@@ -4957,6 +5024,15 @@ ${COMMON_CSS}
 			rejectIf: (el, pm) => (el === pm.sourceEl ? 'That is the source element' : null),
 			convert: (el) => captureRef(el),
 		},
+		// Touch-first entry from the panel empty state: tap-to-aim reusing
+		// the same banner/cancel/reject machinery as the other pick kinds.
+		annotate: {
+			banner: 'Tap or click an element to annotate',
+			color: '#1f7a4a',
+			outline: 'target',
+			rejectIf: () => null,
+			convert: (el) => el,
+		},
 	};
 
 	function enterPick(kind, sourceEl, sourceData, draft) {
@@ -4978,6 +5054,9 @@ ${COMMON_CSS}
 			showPopover(sourceEl, sourceData, draft);
 			if (result) showToast('Added to selection');
 			else announceState('Picking cancelled');
+		} else if (kind === 'annotate') {
+			if (result) showPopover(result, capturableEl(result).data);
+			else if (draft?.fromPanel) openPanel();
 		} else {
 			showPopover(sourceEl, sourceData, { ...draft, destination: result || draft.destination });
 			if (result) showToast('Destination set');
@@ -5020,7 +5099,7 @@ ${COMMON_CSS}
 		const strong = document.createElement('b');
 		strong.textContent = spec.banner;
 		const hint = document.createElement('span');
-		hint.textContent = 'Tab to an element, Enter picks \u00b7 Esc cancels';
+		hint.textContent = isCoarsePointer() ? 'Tap an element to pick \u00b7 tap here to cancel' : 'Tab to an element, Enter picks \u00b7 Esc cancels';
 		b.appendChild(strong);
 		b.appendChild(hint);
 		root.appendChild(b);
@@ -5430,6 +5509,14 @@ ${COMMON_CSS}
 		const spec = PICK_MODES[pickMode.kind];
 		const reason = spec.rejectIf(target, pickMode);
 		if (reason) { showToast(reason); return; }
+		// Touch has no hover preview and the fingertip covers the target:
+		// first tap previews, a second tap on the same element commits.
+		if (isCoarsePointer() && pickMode.previewEl !== target) {
+			pickMode.previewEl = target;
+			showOutline(target, spec.outline);
+			showToast('Tap the element again to confirm \u00b7 tap the banner to cancel');
+			return;
+		}
 		exitPick(spec.convert(target));
 	}, CAPTURE);
 
@@ -5682,21 +5769,48 @@ ${COMMON_CSS}
 	// element under the finger; any drag cancels it so scrolling still works.
 	let touchHoldTimer = null;
 	let touchStart = null;
+	let touchPreviewTimer = null;
+	let touchPreviewShown = false;
+	function clearTouchPreview() { if (touchPreviewTimer) { clearTimeout(touchPreviewTimer); touchPreviewTimer = null; } }
+	function clearTouchPreviewShown() { clearTouchPreview(); if (touchPreviewShown) { touchPreviewShown = false; hideOutline(); } }
 	// A long-press that opened an editor must not also activate a link/button in
 	// the page when the browser synthesises the click after touchend.
 	let suppressClick = null;
 	addEventListener('touchstart', (e) => {
+		// A hold during pick/chord would open a competing popover whose
+		// commit bypasses exitPick; pick taps and chord clicks own the finger.
+		if (pickMode || chordWasActive) return;
 		// A second finger means the user is pinching, scrolling or otherwise
 		// gesturing: a pending single-finger hold must not fire mid-gesture.
 		if (e.touches.length !== 1) {
-			if (touchHoldTimer) { clearTimeout(touchHoldTimer); touchHoldTimer = null; touchStart = null; }
+			if (touchHoldTimer) { clearTimeout(touchHoldTimer); touchHoldTimer = null; touchStart = null; clearTouchPreviewShown(); }
 			return;
 		}
 		suppressClick = null;
 		const t = e.touches[0];
 		touchStart = { x: t.clientX, y: t.clientY, el: t.target };
+		// Pending feedback halfway through the hold: preview the would-be
+		// target so a blind 550ms commit becomes a verifiable one.
+		clearTouchPreview();
+		touchPreviewTimer = setTimeout(() => {
+			touchPreviewTimer = null;
+			const heldPreview = touchStart;
+			if (!heldPreview) return;
+			const syntheticPreview = {
+				clientX: heldPreview.x, clientY: heldPreview.y, target: heldPreview.el,
+				composedPath: () => [heldPreview.el], view: window
+			};
+			const previewEl = resolveChordTarget(syntheticPreview, heldPreview.el) || heldPreview.el;
+			if (previewEl && previewEl.nodeType === 1 && !isRfChrome(previewEl)) {
+				touchPreviewShown = true;
+				showOutline(previewEl);
+				try { navigator.vibrate?.(8); } catch {}
+			}
+		}, 250);
 		touchHoldTimer = setTimeout(() => {
 			touchHoldTimer = null;
+			clearTouchPreview();
+			touchPreviewShown = false;
 			const held = touchStart;
 			if (!held) return;
 			// Resolve the same "thing" the chord path would: pierce transparent
@@ -5710,6 +5824,10 @@ ${COMMON_CSS}
 				// Suppress by the *touched* node and point, not the pierced target:
 				// the browser's synthetic click goes to the layer under the finger.
 				suppressClick = { el: held.el, x: held.x, y: held.y, until: performance.now() + 600 };
+				// Clear any native selection/callout the hold started, so the
+				// OS toolbar does not compete with the editor for the screen.
+				try { window.getSelection?.()?.removeAllRanges(); } catch {}
+				try { navigator.vibrate?.(10); } catch {}
 				showPopover(el, capturableEl(el).data);
 				// Touch entry point: reveal the FAB behind the editor so a
 				// touch-first session discovers the panel path (corner hover and
@@ -5738,9 +5856,10 @@ ${COMMON_CSS}
 		if (touchHoldTimer && touchStart && moved) {
 			clearTimeout(touchHoldTimer);
 			touchHoldTimer = null;
+			clearTouchPreviewShown();
 		}
 	}, { passive: true });
-	const cancelTouchHold = () => { if (touchHoldTimer) { clearTimeout(touchHoldTimer); touchHoldTimer = null; } };
+	const cancelTouchHold = () => { if (touchHoldTimer) { clearTimeout(touchHoldTimer); touchHoldTimer = null; } clearTouchPreviewShown(); };
 	// The synthetic click follows touchend, so the suppression window starts at
 	// release, not when the hold timer fired (which a long press can precede by
 	// much more than 600 ms).
@@ -5749,6 +5868,13 @@ ${COMMON_CSS}
 		if (suppressClick) suppressClick.until = performance.now() + 600;
 	}, { passive: true });
 	addEventListener('touchcancel', () => { cancelTouchHold(); suppressClick = null; }, { passive: true });
+	// While a hold is pending (or just fired), the native context menu / link
+	// preview / callout would fight the annotate gesture; eat the menu only.
+	addEventListener('contextmenu', (e) => {
+		if (touchHoldTimer || touchPreviewTimer || (suppressClick && performance.now() < suppressClick.until)) {
+			try { e.preventDefault(); } catch {}
+		}
+	}, true);
 
 	// A selector can point at a different component after a route swap, so closing is
 	// safer than silently retargeting an unsaved draft onto the new screen. But SPAs
@@ -5851,15 +5977,23 @@ ${COMMON_CSS}
 	load();
 	loadPopoverOffset();
 	let domBooted = false;
+	function maybeShowCoarseHint() {
+		try {
+			if (localStorage.getItem(COARSE_HINT_KEY)) return;
+			localStorage.setItem(COARSE_HINT_KEY, '1');
+		} catch { /* storage-unavailable session: hint once per load */ }
+		showToast('Tap \u270f \u2192 Add feedback \u2192 tap a target \u00b7 or long-press an element', 'hint');
+	}
 	function bootDom() {
 		if (domBooted || !document.documentElement) return;
 		domBooted = true;
 		observeChromeHeal();
 		if (IS_TOP_FRAME) scanFeedbackFrames(document);
 		createFab();
-		if (hasAnnotations()) revealFab();
+		if (hasAnnotations() || isCoarsePointer()) revealFab();
 		loadRecoveredDraft();
 		if (draftPending) revealFab();
+		if (isCoarsePointer()) maybeShowCoarseHint();
 	}
 	if (document.readyState === 'loading' || !document.documentElement) {
 		document.addEventListener('DOMContentLoaded', bootDom, { once: true });
