@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.41
+// @version      5.42
+// @note         v5.42: land wave-2026-09-10 remnants — directSvelteFile guards {file}-without-{loc} metadata (select-similar no longer bricks on it); harness isolates suite load failures by name
 // @note         v5.41: mobile/touch UX — coarse-pointer first-run FAB + one-time hint, 44px targets and safe-area panel chrome, 60dvh popover cap, visual-viewport placement authority (scale-1 only), no textarea autofocus on touch, long-press hold preview + contextmenu suppression, two-tap pick confirm and dirty-Cancel arm on coarse pointers, and an annotate aim mode from the panel empty state; every change is coarse-gated, desktop contracts untouched
 // @note         v5.40: session draft recovery — a dirty popover draft mirrors to sessionStorage (debounced + pagehide flush) and reloads behind the FAB return state, never auto-opened; cleared on Submit/Cut/Cancel (#81)
 // @note         v5.39: pick/state aria-live announcements for transitions focus does not speak (fresh-open target, zoom/promote, selection counts, missing-on-reopen, pick cancel) (#81)
@@ -3513,7 +3514,9 @@ ${COMMON_CSS}
 		// in shared wrappers), and we fall back to the class signature otherwise.
 		function directSvelteFile(el) {
 			const meta = readSvelteMeta(el);
-			return meta ? meta.loc.file : null;
+			// meta may be {file} without {loc}: frameFromSvelteNode accepts either
+			// shape, so resolve the file the same way here instead of assuming loc.
+			return meta ? (meta.loc?.file || meta.file || null) : null;
 		}
 
 		function selectSimilar() {

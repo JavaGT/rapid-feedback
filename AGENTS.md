@@ -17,6 +17,7 @@ Settled facts for agents working in this repo. Feature/install docs live in [REA
 ## Conventions
 
 - Tickets: `gh -R JavaGT/rapid-feedback`, titles prefixed `[wave YYYY-MM-DD]`. Every material finding (strong, speculative, or evaluate-only) gets an issue; never close a ticket just because a report exists — close on reconciled evidence.
-- Decision memos and converged goals live in `.scratch/converged-goal.md`; the v5 architecture map in `.scratch/rapid-feedback-v5/MAP.md`.
+- Decision memos and converged goals live in `.scratch/converged-goal.md`. (The superseded `.scratch/rapid-feedback-v5/` archive was deleted when wave-2026-09-10 landed; `docs/patterns.md` is the architecture map now.)
 - Pain journal: when friction costs you time, append one line to `~/.config/opencode/pain-journals/rapid-feedback.md` (`date | area | one line`) without stopping task work.
+- Mine the journal before planning: repetition weight = priority signal.
 - `rg` skips dot-dirs by default: when verifying references that may live in `.scratch/`, pass `--hidden` — a silent near-miss once shipped a wrong BREAKS claim (2026-09-13).

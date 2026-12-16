@@ -1,47 +1,10 @@
-const SUITES = [
-	['run', require('./run')],
-	['run2', require('./run2')],
-	['run3', require('./run3')],
-	['run4', require('./run4')],
-	['run5', require('./run5')],
-	['run6', require('./run6')],
-	['run7', require('./run7')],
-	['run8', require('./run8')],
-	['run9', require('./run9')],
-	['run10', require('./run10')],
-	['run11', require('./run11')],
-	['run12', require('./run12')],
-	['run13', require('./run13')],
-	['run14', require('./run14')],
-	['run15', require('./run15')],
-	['run16', require('./run16')],
-	['run17', require('./run17')],
-	['run18', require('./run18')],
-	['run19', require('./run19')],
-	['run20', require('./run20')],
-	['run21', require('./run21')],
-	['run22', require('./run22')],
-	['run23', require('./run23')],
-	['run24', require('./run24')],
-	['run25', require('./run25')],
-	['run26', require('./run26')],
-	['run27', require('./run27')],
-	['run28', require('./run28')],
-	['run29', require('./run29')],
-	['run30', require('./run30')],
-	['run31', require('./run31')],
-	['run32', require('./run32')],
-	['run33', require('./run33')],
-	['run34', require('./run34')],
-	['run35', require('./run35')],
-	['run36', require('./run36')],
-	['run37', require('./run37')],
-	['run38', require('./run38')],
-	['run39', require('./run39')],
-	['run40', require('./run40')],
-	['run41', require('./run41')],
-	['run42', require('./run42')],
-];
+const SUITE_NAMES = ['run', 'run2', 'run3', 'run4', 'run5', 'run6', 'run7', 'run8', 'run9', 'run10', 'run11', 'run12', 'run13', 'run14', 'run15', 'run16', 'run17', 'run18', 'run19', 'run20', 'run21', 'run22', 'run23', 'run24', 'run25', 'run26', 'run27', 'run28', 'run29', 'run30', 'run31', 'run32', 'run33', 'run34', 'run35', 'run36', 'run37', 'run38', 'run39', 'run40', 'run41', 'run42'];
+// One suite failing to LOAD must not hide every later suite (#14, from
+// wave-2026-09-10): require lazily per name, keep name/suite alignment.
+const SUITES = SUITE_NAMES.map(name => {
+	try { return [name, require('./' + name)]; }
+	catch (e) { console.error('SUITE FAILED TO LOAD: ' + name + ' \u2014 ' + (e && e.message || e)); return [name, null]; }
+});
 
 // Fast smoke tier (A152): the smallest set that catches catastrophic
 // breakage — core flow, Firefox click-through regression, modal/keyboard
@@ -55,6 +18,7 @@ const SMOKE = new Set(['run', 'run9', 'run12', 'run13', 'run27']);
 	const times = [];
 	let passed = 0;
 	for (const [name, suite] of selected) {
+		if (!suite) { failed.push(name); console.log('FAIL ' + name + ' — failed to load'); continue; }
 		const t0 = Date.now();
 		try {
 			const ok = await suite();
