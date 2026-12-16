@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.36
+// @version      5.37
+// @note         v5.37: export-only secret scan (free-text tokens redacted with counts, stored rows untouched) and a storage schemaVersion guard — newer-major data loads read-only/export-only, and unknown envelope/record fields survive saves (#81)
 // @note         v5.36: eat events that start inside Rapid Feedback chrome at window capture and replay a confined clone inside the shadow root — the host page hears nothing (no surface guessing, no coordinate or target lies needed), with the v5.35 presentation kept only as a fallback when a clone cannot be built or its inner target cannot be recovered; dialog[closedby=any] cancel is held when the causing press was in our chrome
 // @note         v5.35: absorb interactions inside the feedback popup and panel reliably over host modals — runs at document-start so window-capture handlers beat page scripts, covers focusin/focusout/blur focus-outside dismissers, restores native target/composedPath inside closed shadow roots, and stops UI events from bubbling out of chrome hosts
 // @note         v5.34: Terra-approved backlog from the 256-audit program (items 1-10, 12, 14-16 as amended; item 11 rejected, 13 deferred): stored rows validated on load and reconcile, export-time credential stripping (userinfo/fragment/extra params, JSON route) with capture-time bidi stripping, markdown fields fully sanitised with first-line forge guards, stable-id panel flush, Cut All version guard, popover-Cut identity guard, authored focus rings in both roots plus forced-colors support, two-tap-armed card delete with the armed style actually shipping to the panel, aria-modal claims removed (pointer-non-modal by design), keyboard pick completion + row previews + arrow-key drag, FAB lifecycle hardening (host-removal rebuild, timer arming, chromeHosts cleanup, safe-area offsets, coarse-pointer 16px fields, long-press reveal), anchor tick exception recovery + target observer + focusin wake, pointercancel drag cleanup, toast severity classification with 6s errors, per-suite harness isolation/timing/smoke tier, pattern owner docs in docs/patterns.md, and page-direction propagation into shadow hosts
@@ -1518,6 +1519,44 @@
 		}).join('\n');
 	}
 
+	// Export-only secret scan (#81): safeUrl covers credentials in URLs, but
+	// free text (comments, element text, titles, attribute values) can still
+	// carry a leaked token into a pasted ticket. Conservative high-confidence
+	// token shapes only, applied at export time; stored rows are never
+	// rewritten and counts never include the secret itself.
+	const SECRET_PATTERNS = [
+		['private-key', /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g],
+		['private-key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/g],
+		['bearer-token', /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/gi],
+		['jwt', /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g],
+		['github-token', /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/g],
+		['api-key', /\bsk-(?:ant-|live-|test-)?[A-Za-z0-9_-]{20,}\b|\bsk_(?:live|test)_[A-Za-z0-9]{16,}\b|\brk_(?:live|test)_[A-Za-z0-9]{16,}\b/g],
+		['aws-access-key', /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g],
+		['slack-token', /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g],
+		['google-api-key', /\bAIza[0-9A-Za-z_-]{20,}\b/g],
+	];
+	function scanExportSecrets(text, counts) {
+		let out = String(text == null ? '' : text);
+		for (const [type, re] of SECRET_PATTERNS) {
+			re.lastIndex = 0;
+			out = out.replace(re, () => { counts[type] = (counts[type] || 0) + 1; return '[redacted:' + type + ']'; });
+		}
+		return out;
+	}
+	function exportSecretTotal(counts) {
+		return Object.values(counts).reduce((n, c) => n + c, 0);
+	}
+	function scanSecretsDeep(value, counts) {
+		if (typeof value === 'string') return scanExportSecrets(value, counts);
+		if (Array.isArray(value)) return value.map(v => scanSecretsDeep(v, counts));
+		if (isPlainObject(value)) {
+			const o = {};
+			for (const k of Object.keys(value)) o[scanExportSecrets(k, counts)] = scanSecretsDeep(value[k], counts);
+			return o;
+		}
+		return value;
+	}
+
 	// Stable ids let two tabs reconcile their copies instead of overwriting a
 	// whole-array snapshot. `crypto.randomUUID` is absent on insecure origins,
 	// so keep a bounded fallback.
@@ -1538,7 +1577,7 @@
 
 	function makeAnnotation(data, stored = false) {
 		const storedId = stored && typeof data.id === 'string' && data.id ? data.id : legacyStoredId(data);
-		return {
+		const rec = {
 			// Stored rows keep their identity; only a fresh capture mints a
 			// random id/ts. An id-less legacy row gets a deterministic one.
 			id: stored ? storedId : (data.id || annotationId()),
@@ -1569,6 +1608,10 @@
 			destination: data.destination || null,
 			targets: data.targets || null
 		};
+		// Unknown fields on a stored row belong to a newer build: carry them
+		// through saves instead of silently stripping them (#81).
+		if (stored) preserveUnknownFields(rec, data);
+		return rec;
 	}
 
 	// --- Export: v5 format (text-first, Tweak: block, compact group refs) ---
@@ -1656,7 +1699,15 @@
 			}
 			if (i < items.length - 1) lines.push('');
 		}
-		return lines.join('\n');
+		const counts = {};
+		const scanned = scanExportSecrets(lines.join('\n'), counts);
+		const total = exportSecretTotal(counts);
+		if (!total) return scanned;
+		const outLines = scanned.split('\n');
+		const legendAt = outLines.findIndex(l => l.startsWith('Legend:'));
+		outLines.splice(legendAt >= 0 ? legendAt + 1 : 1, 0,
+			'Redactions: ' + total + ' secret-like token(s) stripped from exported text');
+		return outLines.join('\n');
 	}
 
 	function jsonItem(a, v, pageUrl) {
@@ -1715,7 +1766,7 @@
 		const bi = getBrowserInfo();
 		const vp = getViewport();
 		const pageUrl = items[0]?.url || location.href;
-		return {
+		const payload = {
 			session: {
 				pageTitle: document.title,
 				url: safeUrl(pageUrl),
@@ -1726,6 +1777,11 @@
 			},
 			items: items.map(a => jsonItem(a, annotationView(a), pageUrl))
 		};
+		const counts = {};
+		const scanned = scanSecretsDeep(payload, counts);
+		const total = exportSecretTotal(counts);
+		if (total) scanned.redactions = { secrets: total, byType: counts };
+		return scanned;
 	}
 
 	function fallbackCopy(text) {
@@ -1782,6 +1838,25 @@
 		if (!Array.isArray(v)) return null;
 		return v.filter(f => isPlainObject(f) && typeof f.selector === 'string').map(f => ({ selector: stripBidi(f.selector) }));
 	}
+	const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+	function cleanUnknownValue(v, depth) {
+		if (typeof v === 'string') return stripBidi(v);
+		if (Array.isArray(v)) return depth >= 8 ? v : v.map(x => cleanUnknownValue(x, depth + 1));
+		if (isPlainObject(v)) {
+			if (depth >= 8) return v;
+			const o = {};
+			for (const k of Object.keys(v)) if (!DANGEROUS_KEYS.has(k)) o[k] = cleanUnknownValue(v[k], depth + 1);
+			return o;
+		}
+		return v;
+	}
+	function preserveUnknownFields(target, source) {
+		if (!isPlainObject(source)) return;
+		for (const k of Object.keys(source)) {
+			if (k in target || DANGEROUS_KEYS.has(k)) continue;
+			target[k] = cleanUnknownValue(source[k], 0);
+		}
+	}
 	// Validate one stored row's SHAPES before makeAnnotation copies them:
 	// wrong-typed containers (targets as a string, adjustedStyles as a list)
 	// otherwise crash panel render and both exporters with no error shown.
@@ -1825,6 +1900,25 @@
 	let corruptBackedUp = false;
 	let storageUnavailable = false;
 	let storageWarningShown = false;
+	// Storage schema guard (#81): envelope schemaVersion, missing means 1
+	// (every pre-guard install). A newer major loads export-only/read-only:
+	// old code must never overwrite or field-strip data it cannot understand.
+	const SCHEMA_VERSION = 1;
+	let schemaReadOnly = false;
+	let schemaWarningShown = false;
+	let envelopeExtra = {};
+	function enterSchemaReadOnly(version) {
+		schemaReadOnly = true;
+		if (!schemaWarningShown) {
+			schemaWarningShown = true;
+			showToast('Saved data uses a newer format (v' + version + ') \u2014 read-only; update Rapid Feedback to edit', 'error');
+		}
+	}
+	function applyStoredMeta(stored) {
+		if (!stored) return;
+		if (isPlainObject(stored.extra)) envelopeExtra = stored.extra;
+		if (stored.schemaVersion > SCHEMA_VERSION) enterSchemaReadOnly(stored.schemaVersion);
+	}
 
 	// Parsing is separate from reading so a cross-tab `storage` event can use its
 	// own newValue instead of re-reading (and so both paths recover corruption).
@@ -1834,7 +1928,21 @@
 			const parsed = JSON.parse(raw);
 			const rows = annotationRowsFromPayload(parsed);
 			if (!Array.isArray(rows)) return null;
-			return { rows, deleted: Array.isArray(parsed?.deleted) ? parsed.deleted : [] };
+			const isEnvelope = isPlainObject(parsed);
+			const extra = {};
+			if (isEnvelope) {
+				for (const k of Object.keys(parsed)) {
+					if (k === 'annotations' || k === 'deleted' || k === 'schemaVersion' || DANGEROUS_KEYS.has(k)) continue;
+					extra[k] = parsed[k];
+				}
+			}
+			const v = isEnvelope ? parsed.schemaVersion : undefined;
+			return {
+				rows,
+				deleted: Array.isArray(parsed?.deleted) ? parsed.deleted : [],
+				schemaVersion: Number.isFinite(v) ? v : 1,
+				extra,
+			};
 		} catch { return null; }
 	}
 
@@ -1872,6 +1980,7 @@
 			recoverCorrupt(rawStored);
 			return;
 		}
+		applyStoredMeta(stored);
 		deletedIds = new Set(stored.deleted);
 		// Rows we could not trust are excluded from the session, but the raw
 		// blob is preserved before any later save overwrites it.
@@ -1886,6 +1995,7 @@
 			if (raw) recoverCorrupt(raw);
 			return;
 		}
+		applyStoredMeta(stored);
 		const byId = new Map();
 		for (const a of annotations) byId.set(a.id, a);
 		let skippedRows = 0;
@@ -1923,9 +2033,19 @@
 			// rolling back every edit. (Quota failures below still roll back.)
 			return true;
 		}
+		if (schemaReadOnly) {
+			if (!quietFail) showToast('Saved data uses a newer format \u2014 update Rapid Feedback to edit', 'error');
+			return false;
+		}
 		try {
 			reconcileStored();
+			if (schemaReadOnly) {
+				if (!quietFail) showToast('Saved data uses a newer format \u2014 update Rapid Feedback to edit', 'error');
+				return false;
+			}
 			localStorage.setItem(STORAGE_KEY, JSON.stringify({
+				schemaVersion: SCHEMA_VERSION,
+				...envelopeExtra,
 				annotations,
 				deleted: [...deletedIds].slice(-DELETED_MAX)
 			}));
@@ -1948,6 +2068,11 @@
 	// (same identities, restored fields) so live references held by an open
 	// popover still resolve after a failed save.
 	function commit(mutator, opts) {
+		if (schemaReadOnly) {
+			if (!opts?.quietFail) showToast('Saved data uses a newer format \u2014 update Rapid Feedback to edit', 'error');
+			if (panelRoot) renderPanel();
+			return { ok: false, result: undefined, readOnly: true };
+		}
 		const snapshot = annotations.map(a => ({ ref: a, copy: { ...a } }));
 		const deletedSnapshot = new Set(deletedIds);
 		const result = mutator();
@@ -3478,7 +3603,7 @@ ${COMMON_CSS}
 			if (!comment && !Object.keys(adjustedStyles).length) { showToast('Please enter a comment or adjust a style'); return; }
 			const annotationData = buildAnnotationData(comment);
 			let written = null;
-			const saved = persist(() => {
+			const { ok: saved, readOnly: savedReadOnly } = commit(() => {
 				// Replace by identity, not raw index: the panel can delete other
 				// rows while this popover is open, shifting indices. If the
 				// original record is gone, append instead of overwriting a
@@ -3498,8 +3623,8 @@ ${COMMON_CSS}
 				if (at >= 0) annotations[at] = replacement;
 				else if (previous) annotations[initial.editIndex] = replacement;
 				else annotations.push(replacement);
-			}, null, { quietFail: true });
-			if (!saved) { showToast('Not saved \u2014 storage full; export before closing', 'error'); return; }
+			}, { quietFail: true });
+			if (!saved) { showToast(savedReadOnly ? 'Not saved \u2014 saved data uses a newer format; update Rapid Feedback' : 'Not saved \u2014 storage full; export before closing', 'error'); return; }
 			keepStyles();
 			hidePopover();
 			showToast('Saved');
