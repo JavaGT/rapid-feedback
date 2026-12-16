@@ -38,6 +38,7 @@ const SUITES = [
 	['run37', require('./run37')],
 	['run39', require('./run39')],
 	['run40', require('./run40')],
+	['run41', require('./run41')],
 ];
 
 // Fast smoke tier (A152): the smallest set that catches catastrophic

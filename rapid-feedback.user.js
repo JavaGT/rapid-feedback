@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.38
+// @version      5.39
+// @note         v5.39: pick/state aria-live announcements for transitions focus does not speak (fresh-open target, zoom/promote, selection counts, missing-on-reopen, pick cancel) (#81)
 // @note         v5.38: bounded locator candidates per target (stored at capture, evaluated at export, repairable from popover/panel — never auto-rebound) (#81)
 // @note         v5.37: export-only secret scan (free-text tokens redacted with counts, stored rows untouched) and a storage schemaVersion guard — newer-major data loads read-only/export-only, and unknown envelope/record fields survive saves (#81)
 // @note         v5.36: eat events that start inside Rapid Feedback chrome at window capture and replay a confined clone inside the shadow root — the host page hears nothing (no surface guessing, no coordinate or target lies needed), with the v5.35 presentation kept only as a fallback when a clone cannot be built or its inner target cannot be recovered; dialog[closedby=any] cancel is held when the causing press was in our chrome
@@ -2492,6 +2493,34 @@ ${COMMON_CSS}
 		}, isError ? 6000 : 2000);
 	}
 
+	// Pick/state announcements (#81): one persistent polite live region for
+	// transitions no visible toast covers and focus movement does not speak —
+	// which element a fresh popover annotates, zoom/promote retargeting,
+	// selection-count changes, missing members on reopen, pick cancellation.
+	// Toasts still own save outcomes; this region never steals focus and
+	// never intercepts keys. Recreated lazily if its host is wiped.
+	let stateLiveEl = null;
+	let stateLiveHost = null;
+	function announceState(msg) {
+		try {
+			if (!stateLiveEl || !stateLiveHost?.isConnected) {
+				const { host, root } = createShadowRoot();
+				host.setAttribute('data-rf-live', '');
+				const el = document.createElement('div');
+				el.setAttribute('role', 'status');
+				el.setAttribute('aria-live', 'polite');
+				el.setAttribute('aria-atomic', 'true');
+				el.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap';
+				root.appendChild(el);
+				stateLiveHost = host;
+				stateLiveEl = el;
+			}
+			stateLiveEl.textContent = '';
+			void stateLiveEl.offsetHeight;
+			stateLiveEl.textContent = msg;
+		} catch {}
+	}
+
 	// --- FAB (shadow DOM) ---
 	// One button, three actions: its label and glyph must follow the state that
 	// determines what a click will actually do.
@@ -3182,6 +3211,7 @@ ${COMMON_CSS}
 			refreshStyleInputs();
 			showOutline(next);
 			repositionTo(next);
+			announceState('Now targeting ' + compactLabel(next));
 		}
 
 		// renderMembers rebuilds the rows, destroying the button just clicked;
@@ -3264,7 +3294,11 @@ ${COMMON_CSS}
 						touchDraft();
 						members.splice(i, 1);
 						if (i === 0) setPrimary(members[0]);
-						else syncSelection();
+						else {
+							syncSelection();
+							const totalLeft = members.length + missingMembers.length;
+							announceState('Element removed, ' + totalLeft + (totalLeft === 1 ? ' element' : ' elements') + ' selected');
+						}
 						focusMemberControl(i);
 					});
 					row.appendChild(del);
@@ -3307,7 +3341,14 @@ ${COMMON_CSS}
 					del.textContent = '×';
 					del.title = 'Drop unresolvable member';
 					del.setAttribute('aria-label', 'Drop unresolvable member');
-					del.addEventListener('click', () => { touchDraft(); missingMembers.splice(i, 1); renderMembers(); focusMemberControl(members.length + i); });
+					del.addEventListener('click', () => {
+							touchDraft();
+							missingMembers.splice(i, 1);
+							renderMembers();
+							focusMemberControl(members.length + i);
+							const totalLeft = members.length + missingMembers.length;
+							announceState('Element removed, ' + totalLeft + (totalLeft === 1 ? ' element' : ' elements') + ' selected');
+						});
 					row.appendChild(name);
 					row.appendChild(del);
 					selList.appendChild(row);
@@ -3813,6 +3854,13 @@ ${COMMON_CSS}
 		// Draws the markers, points live styles at the whole selection and re-applies
 		// any edits carried back from a pick mode.
 		syncSelection();
+		// State the selection cannot say for itself (#81): a fresh popover's
+		// target is otherwise only visual, and missing members are a status line.
+		if (missingMembers.length) {
+			announceState(members.length + ' of ' + (members.length + missingMembers.length) + ' elements still found');
+		} else if (!initial) {
+			announceState('Annotating ' + compactLabel(el));
+		}
 		// syncSelection can grow/shrink the popover (selection list, zoom row);
 		// re-place with the settled height before anyone sees it.
 		placePopoverAt(host, getFixedRect(el), popover.offsetHeight || 480, true);
@@ -4788,9 +4836,11 @@ ${COMMON_CSS}
 			if (result) draft.members = [...(draft.members || [sourceEl]), result];
 			showPopover(sourceEl, sourceData, draft);
 			if (result) showToast('Added to selection');
+			else announceState('Picking cancelled');
 		} else {
 			showPopover(sourceEl, sourceData, { ...draft, destination: result || draft.destination });
 			if (result) showToast('Destination set');
+			else announceState('Destination picking cancelled');
 		}
 	}
 
