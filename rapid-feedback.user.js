@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.44
+// @version      5.45
+// @note         v5.45: page build/version metadata from <meta name="..."> (e.g. Scope's scope-build-sha as commit-<sha>) is captured per annotation and exported in Markdown (Version/Meta lines) and JSON (version/metadata), so a generated report names the build it came from
 // @note         v5.44: tidy — one panelCloseBtn() helper for the three header-close focus landings; harness suites share delay/SCRIPT/HOSTS/PANEL/FAB snippets and the storage key from test/common.js instead of re-defining them per file
 // @note         v5.43: tidy — the FAB is built lazily on first reveal instead of at boot (close fallbacks reveal on demand, so focus parking is unchanged); Alt+Shift+R/E ignore key-repeat; frame drag/anchor listeners unregister symmetrically; dead HIJACK_TYPES and isSelectorAmbiguous removed
 // @note         v5.42: land wave-2026-09-10 remnants — directSvelteFile guards {file}-without-{loc} metadata (select-similar no longer bricks on it); harness isolates suite load failures by name
@@ -1275,6 +1276,74 @@
 		return { browser: labelBrowser, os, label: labelBrowser + ' on ' + os };
 	}
 
+	// Page build/version metadata: a host app can stamp the document with
+	// its build identity via <meta name="..."> (Scope uses scope-build-sha).
+	// Only build/version-shaped names are collected, values are bounded and
+	// sanitized, and exports still pass through the secret scan. Captured per
+	// annotation so rows from an earlier build keep their own version.
+	const PAGE_META_INCLUDE_RE = /version|build|commit|revision|sha256?|hash|generator/i;
+	const PAGE_META_SECRET_RE = /token|secret|key|auth|password|passwd|pwd|session|csrf|xsrf|jwt|credential|cookie|signature/i;
+	const PAGE_META_LIMIT = 16;
+	const PAGE_META_VALUE_MAX = 300;
+	function sanitizePageMeta(value) {
+		if (!isPlainObject(value)) return null;
+		const out = {};
+		let count = 0;
+		for (const [rawName, rawValue] of Object.entries(value)) {
+			if (count >= PAGE_META_LIMIT) break;
+			if (typeof rawName !== 'string' || rawName.length > 64 || typeof rawValue !== 'string') continue;
+			const name = rawName.trim().toLowerCase();
+			if (!name || DANGEROUS_KEYS.has(name)) continue;
+			if (!PAGE_META_INCLUDE_RE.test(name) || PAGE_META_SECRET_RE.test(name)) continue;
+			if (Object.prototype.hasOwnProperty.call(out, name)) continue;
+			const val = stripBidi(rawValue).replace(/\s+/g, ' ').trim().slice(0, PAGE_META_VALUE_MAX);
+			if (!val) continue;
+			out[name] = val;
+			count++;
+		}
+		return count ? out : null;
+	}
+	function collectPageMetadata() {
+		let metas = [];
+		try { metas = [...document.querySelectorAll('meta[name]')]; } catch { return null; }
+		const raw = {};
+		let count = 0;
+		for (const el of metas) {
+			if (count >= PAGE_META_LIMIT) break;
+			const name = (el.getAttribute('name') || '').trim().toLowerCase();
+			if (!name || Object.prototype.hasOwnProperty.call(raw, name)) continue;
+			if (!PAGE_META_INCLUDE_RE.test(name) || PAGE_META_SECRET_RE.test(name)) continue;
+			const value = stripBidi(el.getAttribute('content') || '').replace(/\s+/g, ' ').trim().slice(0, PAGE_META_VALUE_MAX);
+			if (!value) continue;
+			raw[name] = value;
+			count++;
+		}
+		return sanitizePageMeta(raw);
+	}
+	function pageVersionInfo(meta) {
+		if (!meta) return null;
+		const names = Object.keys(meta);
+		const shaName = names.find(name => /(?:^|[-_])(?:build[-_]?)?(?:sha|sha256|hash|commit|revision)(?:$|[-_])/i.test(name)
+			&& /^[0-9a-f]{7,40}$/i.test(meta[name]));
+		if (shaName) return { value: 'commit-' + meta[shaName].toLowerCase(), source: shaName };
+		const versionName = names.find(name => /(?:^|[-_])version$/i.test(name));
+		if (versionName) return { value: meta[versionName], source: versionName };
+		const buildName = names.find(name => /(?:^|[-_])build$/i.test(name));
+		if (buildName) return { value: meta[buildName], source: buildName };
+		return null;
+	}
+	function pageMetaExtras(meta, source) {
+		if (!meta) return [];
+		return Object.entries(meta).filter(([name]) => name !== source).map(([name, value]) => ({ name, value }));
+	}
+	function pageMetaSnapshot(annotation, liveMeta) {
+		const meta = sanitizePageMeta(annotation?.pageMeta) || liveMeta || null;
+		const storedVersion = storedString(annotation?.pageVersion) || null;
+		const info = pageVersionInfo(meta);
+		const version = storedVersion || info?.value || null;
+		return { version, extra: pageMetaExtras(meta, info?.source || null), meta };
+	}
+
 	const SCOPE_CLASS_RE = /\.svelte-[a-z0-9]+/gi;
 
 	function stripScopeHashes(segment) {
@@ -1639,6 +1708,10 @@
 
 	function makeAnnotation(data, stored = false) {
 		const storedId = stored && typeof data.id === 'string' && data.id ? data.id : legacyStoredId(data);
+		const pageMeta = stored ? sanitizePageMeta(data.pageMeta) : (data.pageMeta !== undefined ? sanitizePageMeta(data.pageMeta) : collectPageMetadata());
+		const pageVersion = stored
+			? (storedString(data.pageVersion) || null)
+			: (storedString(data.pageVersion) || pageVersionInfo(pageMeta)?.value || null);
 		const rec = {
 			// Stored rows keep their identity; only a fresh capture mints a
 			// random id/ts. An id-less legacy row gets a deterministic one.
@@ -1653,6 +1726,8 @@
 			rect: data.rect || null,
 			url: data.url || safeUrl(location.href),
 			pageTitle: data.pageTitle || null,
+			pageMeta,
+			pageVersion,
 			inShadowRoot: !!data.inShadowRoot,
 			shadowHost: data.shadowHost || null,
 			comment: stripBidi(data.comment || ''),
@@ -1683,9 +1758,13 @@
 		const lines = [];
 		const pageUrl = items[0].url || location.href;
 		const vp = getViewport();
+		const liveMeta = collectPageMetadata();
+		const snapshots = items.map(a => pageMetaSnapshot(a, liveMeta));
 		lines.push('# Feedback \u2014 ' + mdInline(document.title));
 		lines.push('Page: ' + mdInline(safeUrl(pageUrl)));
 		lines.push('Env: ' + vp.w + '\u00d7' + vp.h + ' \u00b7 ' + getBrowserInfo().label);
+		if (snapshots[0].version) lines.push('Version: ' + mdInline(snapshots[0].version));
+		for (const extra of snapshots[0].extra) lines.push('Meta: ' + mdInline(extra.name) + '=' + mdInline(extra.value));
 		lines.push('Legend: \u2192 = destination, Group: = other selected elements, \u26a0 = selector matches multiple elements');
 		lines.push('');
 		for (let i = 0; i < items.length; i++) {
@@ -1695,6 +1774,13 @@
 			// One header per page: a batch collected across routes must not attribute
 			// every later item to the first page's URL.
 			if (i > 0 && a.url && a.url !== items[i - 1].url) lines.push('Page: ' + mdInline(safeUrl(a.url)));
+			// A batch collected across builds keeps each item's own build stamp.
+			if (i > 0 && snapshots[i].version !== snapshots[i - 1].version) {
+				if (snapshots[i].version) lines.push('Version: ' + mdInline(snapshots[i].version));
+			}
+			if (i > 0 && JSON.stringify(snapshots[i].extra) !== JSON.stringify(snapshots[i - 1].extra)) {
+				for (const extra of snapshots[i].extra) lines.push('Meta: ' + mdInline(extra.name) + '=' + mdInline(extra.value));
+			}
 			lines.push('## ' + (i + 1) + '. [' + mdInline(cat) + '] ' + mdInline(v.label));
 			if (a.text) lines.push(mdBlock('> ' + a.text));
 			if (a.comment) lines.push(mdBlock(a.comment));
@@ -1776,8 +1862,9 @@
 		return outLines.join('\n');
 	}
 
-	function jsonItem(a, v, pageUrl) {
-		return {
+	function jsonItem(a, v, pageUrl, liveMeta) {
+		const metaSnapshot = pageMetaSnapshot(a, liveMeta);
+		const item = {
 			id: a.id || null,
 			ts: a.ts || null,
 			// Export-time sanitisation: stored rows keep their originals, but
@@ -1832,22 +1919,30 @@
 			})) : null,
 			hints: extractHints(a)
 		};
+		if (metaSnapshot.version) item.version = metaSnapshot.version;
+		if (metaSnapshot.meta) item.metadata = metaSnapshot.meta;
+		return item;
 	}
 
 	function toFeedbackJSON(items) {
 		const bi = getBrowserInfo();
 		const vp = getViewport();
 		const pageUrl = items[0]?.url || location.href;
+		const liveMeta = collectPageMetadata();
+		const pageInfo = pageMetaSnapshot(null, liveMeta);
+		const session = {
+			pageTitle: document.title,
+			url: safeUrl(pageUrl),
+			route: routeFromUrl(pageUrl),
+			viewport: vp,
+			browser: bi.browser,
+			os: bi.os
+		};
+		if (pageInfo.version) session.version = pageInfo.version;
+		if (pageInfo.meta) session.metadata = pageInfo.meta;
 		const payload = {
-			session: {
-				pageTitle: document.title,
-				url: safeUrl(pageUrl),
-				route: routeFromUrl(pageUrl),
-				viewport: vp,
-				browser: bi.browser,
-				os: bi.os
-			},
-			items: items.map(a => jsonItem(a, annotationView(a), pageUrl))
+			session,
+			items: items.map(a => jsonItem(a, annotationView(a), pageUrl, liveMeta))
 		};
 		const counts = {};
 		const scanned = scanSecretsDeep(payload, counts);
@@ -1949,9 +2044,10 @@
 	function sanitizeStoredRow(row) {
 		if (!isPlainObject(row)) return null;
 		const out = { ...row };
-		for (const f of ['selector', 'tag', 'text', 'url', 'pageTitle', 'shadowHost', 'comment', 'category', 'href', 'placeholder', 'name', 'domId']) {
+		for (const f of ['selector', 'tag', 'text', 'url', 'pageTitle', 'pageVersion', 'shadowHost', 'comment', 'category', 'href', 'placeholder', 'name', 'domId']) {
 			if (f in out) out[f] = storedString(out[f]);
 		}
+		out.pageMeta = sanitizePageMeta(row.pageMeta);
 		out.framePath = sanitizeFramePath(row.framePath);
 		out.selectorCandidates = sanitizeCandidates(row.selectorCandidates);
 		out.targets = Array.isArray(row.targets) ? row.targets.map(sanitizeRefObject).filter(Boolean) : null;
