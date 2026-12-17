@@ -22,6 +22,7 @@ Userscript for annotating web pages. Hold `Alt+⌘` (Mac) or `Alt+Ctrl` (Windows
 - **Refreshed theme** — green accent, rounded cards, pill category chips, softer shadows
 - **Svelte-aware feedback** — leaf-to-root nested component trails in the popover and exports, route-disambiguated refs (`projects/+page.svelte:15`), per-member and destination Source lines, `rapidFeedback.setProjectRoot(path)` from the console for clickable `vscode://file/…:line:col` links, "Select similar" grouped by component file, and an explicit note when a production build hides source mapping
 - **Richer context** — curated computed visual styles, accessible descriptions and control states, heading levels, and structured context in JSON for developers diagnosing layout and interaction issues
+- **Page build metadata** — build/version `<meta name="...">` tags are captured per annotation and exported (`Version: commit-<sha>` for a SHA-shaped `scope-build-sha` or commit meta, plus other version/build/generator tags; token- and secret-shaped names are ignored). A batch collected across builds lists each item's version so a triager can check whether a fix already landed
 
 ## Interactions
 
@@ -71,6 +72,8 @@ rows), `clear()`, `openPanel()`, and `setProjectRoot`.
 # Feedback — Scope
 Page: https://example.test/app/projects/example
 Env: 1440×900 · Chrome on macOS
+Version: commit-2f9c1a4
+Meta: generator=Scope Test
 Legend: → = destination, Group: = other selected elements, ⚠ = selector matches multiple elements
 
 ## 1. [GENERAL] Files

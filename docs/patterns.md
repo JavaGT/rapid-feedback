@@ -189,6 +189,28 @@ Pinned by: `test/run12.js`, `test/run22.js`, `test/run29.js`.
 - Pinned by: `test/run20.js`, `test/run25.js`, `test/run28.js`, `test/run34.js`,
   `test/run42.js` (draft FAB state).
 
+## Page metadata
+
+- Build/version page metadata comes from `<meta name="...">` tags whose names
+  look like version/build/commit/revision/sha/hash/generator. Secret-shaped
+  names (token/secret/key/auth/password/session/csrf/jwt/credential/cookie/
+  signature) are never collected; values are whitespace-collapsed, bidi-
+  stripped, capped (16 entries × 300 chars), and exports still run the secret
+  scan. `collectPageMetadata` reads the live head; `sanitizePageMeta` validates
+  both live and stored copies.
+- `pageVersionInfo` picks one display version, in order: a hex SHA-shaped
+  build/commit/sha/hash/revision meta → `commit-<sha>`; a `*version` meta →
+  its value; a `*build` meta → its value. `pageMetaExtras` holds the remaining
+  entries (`Meta: name=value` in Markdown / `metadata` object in JSON).
+- Each annotation stores `pageMeta` + `pageVersion` at capture time
+  (`makeAnnotation`), so rows from an earlier build keep their stamp across
+  reloads; legacy rows with neither field fall back to the live page metadata
+  at export. Markdown prints `Version:`/`Meta:` in the header and repeats
+  `Version:` only when an item's version differs from the previous item.
+  JSON puts `version`/`metadata` on `session` (live page) and on each item
+  (captured), omitting them when the page exposes none.
+- Pinned by: `test/run43.js`.
+
 ## Data contracts
 
 - Envelope: `{schemaVersion, annotations, deleted[]}` under one localStorage
