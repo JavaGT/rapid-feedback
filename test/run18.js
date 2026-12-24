@@ -63,8 +63,8 @@ module.exports = () => withPage(async (page) => {
 	r.check('outline follows the target under a pinch offset',
 		zoomed.outline && near(zoomed.outline.top, zoomed.target.top + DY - 2)
 			&& near(zoomed.outline.left, zoomed.target.left + DX - 2)
-			&& near(zoomed.outline.width, zoomed.target.width + 8)
-			&& near(zoomed.outline.height, zoomed.target.height + 8),
+			&& near(zoomed.outline.width, zoomed.target.width + 4)
+			&& near(zoomed.outline.height, zoomed.target.height + 4),
 		JSON.stringify(zoomed));
 
 	// The popover is placed from the same rect, so it must shift with it too.

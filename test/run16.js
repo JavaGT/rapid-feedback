@@ -72,7 +72,7 @@ module.exports = async function run16() {
     })()`);
     check('outline still tracks the modal child rect',
       Math.abs(geom.x - (geom.tx - 2)) <= 2 && Math.abs(geom.y - (geom.ty - 2)) <= 2
-        && Math.abs(geom.w - (geom.tw + 8)) <= 2 && Math.abs(geom.h - (geom.th + 8)) <= 2,
+        && Math.abs(geom.w - (geom.tw + 4)) <= 2 && Math.abs(geom.h - (geom.th + 4)) <= 2,
       JSON.stringify(geom));
 
     return finish();
