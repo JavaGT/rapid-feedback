@@ -1,7 +1,8 @@
 // ==UserScript==
 // @name         Rapid Feedback
 // @namespace    javagrant.ac.nz
-// @version      5.45
+// @version      5.46
+// @note         v5.46: the editor keeps a steady outline on the primary target (touch, keyboard, and after the mouse leaves), so what is being annotated stays visible while the popover is open (#92); the ring hugs all four edges and stays on screen for full-width targets (#93), never paints over the editor, and toasts and the pick banner use the full phone width without overlapping (#94, #95)
 // @note         v5.45: page build/version metadata from <meta name="..."> (e.g. Scope's scope-build-sha as commit-<sha>) is captured per annotation and exported in Markdown (Version/Meta lines) and JSON (version/metadata), so a generated report names the build it came from
 // @note         v5.44: tidy — one panelCloseBtn() helper for the three header-close focus landings; harness suites share delay/SCRIPT/HOSTS/PANEL/FAB snippets and the storage key from test/common.js instead of re-defining them per file
 // @note         v5.43: tidy — the FAB is built lazily on first reveal instead of at boot (close fallbacks reveal on demand, so focus parking is unchanged); Alt+Shift+R/E ignore key-repeat; frame drag/anchor listeners unregister symmetrically; dead HIJACK_TYPES and isSelectorAmbiguous removed
@@ -597,6 +598,9 @@
 	// open popover, disconnected on close.
 	let domWatchers = [];
 	let outlineEl = null;
+	// Primary target while the editor is open. Hover/pick/long-press may borrow
+	// the same ring; restoreEditorOutline puts it back on this element.
+	let editorOutlineTarget = null;
 	let pickMode = null;
 	// Handle onto the open popover, so a chord gesture can grow its selection.
 	let popoverApi = null;
@@ -2636,6 +2640,10 @@ ${COMMON_CSS}
 `;
 	}
 
+	// Centred chrome. Without max-content, shrink-to-fit from left:50% only gets
+	// half the viewport and wraps early on phones.
+	const CENTERED_CSS = 'left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 24px)';
+
 	// --- Toast (shadow DOM) ---
 	// `kind` gives errors a visible and semantic signal: a failed save must not
 	// look identical to "Saved" when the message is only glanced at.
@@ -2645,7 +2653,7 @@ ${COMMON_CSS}
 		const isSuccess = kind === 'success';
 		const { host, root } = createShadowRoot({ transient: true });
 		host.setAttribute('data-rf-toast', '');
-		host.style.cssText = `all:initial;position:fixed;bottom:calc(80px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:${Z.overlay};pointer-events:none`;
+		host.style.cssText = `all:initial;position:fixed;bottom:calc(80px + env(safe-area-inset-bottom));${CENTERED_CSS};z-index:${Z.overlay};pointer-events:none`;
 		hardenHost(host);
 		const el = document.createElement('div');
 		const bg = isError ? '#b3261e' : isSuccess ? '#1f7a4a' : '#18212b';
@@ -2660,9 +2668,14 @@ ${COMMON_CSS}
 		// on top of the message it supersedes, and close the gap when one expires.
 		const entry = { host };
 		liveToasts.push(entry);
-		const layoutToasts = () => liveToasts.forEach((e, i) => {
-			e.host.style.bottom = `calc(${80 + i * 44}px + env(safe-area-inset-bottom))`;
-		});
+		// Offsets follow real heights: a wrapped message is taller than a fixed step.
+		const layoutToasts = () => {
+			let offset = 80;
+			for (const e of liveToasts) {
+				e.host.style.bottom = `calc(${offset}px + env(safe-area-inset-bottom))`;
+				offset += e.host.offsetHeight + 8;
+			}
+		};
 		layoutToasts();
 		setTimeout(() => {
 			const at = liveToasts.indexOf(entry);
@@ -3186,6 +3199,9 @@ ${COMMON_CSS}
 		if (initial && Number.isInteger(initial.editIndex) && !initial.editRef && annotations[initial.editIndex]) {
 			initial.editRef = annotations[initial.editIndex];
 		}
+		// Top-layer paint order is show order: the ring and marker overlay must
+		// exist before the editor, or it draws across the form.
+		ensureOverlayChrome();
 		const { host, root } = createShadowRoot({ transient: true });
 		// top:0;left:0 is load-bearing: the host is parked after <body>, so its
 		// static position sits at the end of document flow. Without an explicit
@@ -3359,7 +3375,7 @@ ${COMMON_CSS}
 			const m = members[idx];
 			if (m) showOutline(m, idx === 0 ? 'target' : 'member');
 		});
-		selList.addEventListener('focusout', () => { if (members[0]) showOutline(members[0]); });
+		selList.addEventListener('focusout', restoreEditorOutline);
 
 		// Zoom row \u2014 walk the tree to retarget. Ambiguous for a group, so hidden there.
 		const zoomRow = document.createElement('div');
@@ -3404,7 +3420,6 @@ ${COMMON_CSS}
 				curData = capturableEl(members[0]).data;
 				zoomTag.textContent = compactLabel(members[0]);
 				refreshStyleInputs();
-				showOutline(zoomTarget);
 			}
 			// Reviving from a lost state must undo everything setLostState changed.
 			popover.classList.remove('rf-lost');
@@ -3421,12 +3436,17 @@ ${COMMON_CSS}
 			setStyleTargets(members);
 			if (!suppressStyleReplay) for (const k in adjustedStyles) applyStyle(k, adjustedStyles[k], adjustedStyles);
 			renderMembers();
+			// Keep the primary ring on for the whole edit. Hover used to be the
+			// only way to see it, which left touch and keyboard with no on-page
+			// cue once the popover opened (#92).
+			showEditorOutline(zoomTarget);
 		}
 
 		// Every selected element left the DOM (SPA swap, re-render). Keep the draft
 		// visible and submit-able: curData still contains the captured target details,
 		// and a chord-add can revive the popover.
 		function setLostState() {
+			clearEditorOutline();
 			setSelectionMarkers([]);
 			setStyleTargets([]);
 			popover.classList.add('rf-lost');
@@ -3454,7 +3474,6 @@ ${COMMON_CSS}
 			zoomTag.textContent = compactLabel(next);
 			syncSelection();
 			refreshStyleInputs();
-			showOutline(next);
 			repositionTo(next);
 			announceState('Now targeting ' + compactLabel(next));
 		}
@@ -3548,7 +3567,7 @@ ${COMMON_CSS}
 					});
 					row.appendChild(del);
 					row.addEventListener('mouseenter', () => showOutline(m, i === 0 ? 'target' : 'member'));
-					row.addEventListener('mouseleave', () => showOutline(members[0]));
+					row.addEventListener('mouseleave', restoreEditorOutline);
 					selList.appendChild(row);
 				});
 				missingMembers.forEach((ref, i) => {
@@ -4293,7 +4312,7 @@ ${COMMON_CSS}
 		draftEscSignature = null;
 		if (popoverEl) { chromeHosts.delete(popoverEl); popoverEl.remove(); popoverEl = null; popoverRoot = null; }
 		styleTargets = [];
-		hideOutline();
+		clearEditorOutline();
 		clearSelectionMarkers();
 		stopAnchor();
 		const panelReturnEl = popoverPanelReturnEl;
@@ -5046,8 +5065,8 @@ ${COMMON_CSS}
 		const s = document.createElement('style');
 		s.textContent = `
 @keyframes rf-outline-pulse{0%,100%{opacity:1}50%{opacity:0.45}}
-.rf-outline{position:fixed;pointer-events:none;border-radius:3px;transition:top 0.05s,left 0.05s,width 0.05s,height 0.05s}
-.rf-marker{position:fixed;top:0;left:0;pointer-events:none;border:2px solid #258a55;border-radius:3px;background:rgba(37,138,85,0.08);transition:transform 0.05s,width 0.05s,height 0.05s}
+.rf-outline{box-sizing:border-box;position:fixed;pointer-events:none;border-radius:3px;transition:top 0.05s,left 0.05s,width 0.05s,height 0.05s}
+.rf-marker{box-sizing:border-box;position:fixed;top:0;left:0;pointer-events:none;border:2px solid #258a55;border-radius:3px;background:rgba(37,138,85,0.08);transition:transform 0.05s,width 0.05s,height 0.05s}
 .rf-marker-badge{position:absolute;top:-9px;left:-9px;min-width:18px;height:18px;padding:0 4px;border-radius:9px;background:#1f7a4a;border:2px solid #fff;color:#fff;font:700 11px/14px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;text-align:center;box-shadow:0 2px 6px rgba(23,32,45,0.35)}
 @media (prefers-reduced-motion: reduce){.rf-outline{animation:none !important}.rf-outline,.rf-marker{transition:none}}
 `;
@@ -5061,6 +5080,9 @@ ${COMMON_CSS}
 		target: 'border:2px solid #2b6de8;animation:rf-outline-pulse 1.4s ease-in-out infinite;box-shadow:0 0 0 1px rgba(43,109,232,0.30),0 0 12px rgba(43,109,232,0.50)',
 		dest: 'border:2px dashed #2b6de8;box-shadow:0 0 0 1px rgba(43,109,232,0.30),0 0 12px rgba(43,109,232,0.35)',
 		member: 'border:2px solid #258a55;box-shadow:0 0 0 4px rgba(37,138,85,0.18)',
+		// The open editor's marker: the preview ring without the pulse, which is
+		// a distraction for as long as someone is typing.
+		editing: 'border:2px solid #2b6de8;box-shadow:0 0 0 1px rgba(43,109,232,0.30),0 0 12px rgba(43,109,232,0.50)',
 	};
 
 	function showOutline(el, variant) {
@@ -5072,7 +5094,12 @@ ${COMMON_CSS}
 		// the popup instead of being hidden behind it.
 		const layer = topLayerOwner(el);
 		const fresh = !outlineEl || !outlineEl.isConnected;
-		if (layer && (fresh || layer !== lastOutlineLayer)) raiseChrome(host, { force: true });
+		if (layer && (fresh || layer !== lastOutlineLayer)) {
+			raiseChrome(host, { force: true });
+			// The editor stays above its own ring. Re-showing blurs, so leave a
+			// focused editor where it is.
+			if (popoverEl && document.activeElement !== popoverEl) raiseChrome(popoverEl, { force: true });
+		}
 		lastOutlineLayer = layer;
 		if (fresh) {
 			outlineEl = document.createElement('div');
@@ -5089,18 +5116,40 @@ ${COMMON_CSS}
 
 	function positionOutline(el) {
 		if (!outlineEl) return;
-		// Sit 2px outside the element's own edge so the ring never covers content.
+		// Sit 2px outside each edge so the ring never covers content. An edge flush
+		// with the viewport pulls its side inward instead of drawing it off screen
+		// (#93); an edge already scrolled past stays off screen.
 		// The ring is fixed-positioned, so use fixed coordinates (pinch-zoom safe).
 		const r = getFixedRect(el);
-		outlineEl.style.top = r.top - 2 + 'px';
-		outlineEl.style.left = r.left - 2 + 'px';
-		outlineEl.style.width = r.width + 4 + 'px';
-		outlineEl.style.height = r.height + 4 + 'px';
+		const view = document.compatMode === 'BackCompat' ? document.body : document.documentElement;
+		const vw = view.clientWidth, vh = view.clientHeight;
+		const near = (edge) => edge >= 0 ? Math.max(0, edge - 2) : edge - 2;
+		const far = (edge, max) => edge <= max ? Math.min(max, edge + 2) : edge + 2;
+		const top = near(r.top), left = near(r.left);
+		outlineEl.style.top = top + 'px';
+		outlineEl.style.left = left + 'px';
+		outlineEl.style.width = far(r.left + r.width, vw) - left + 'px';
+		outlineEl.style.height = far(r.top + r.height, vh) - top + 'px';
 	}
 
 	function hideOutline() {
 		if (outlineEl) { outlineEl.remove(); outlineEl = null; }
 		lastOutlineLayer = null;
+	}
+
+	function showEditorOutline(el) {
+		editorOutlineTarget = el || null;
+		restoreEditorOutline();
+	}
+
+	function clearEditorOutline() {
+		editorOutlineTarget = null;
+		hideOutline();
+	}
+
+	function restoreEditorOutline() {
+		if (popoverEl && editorOutlineTarget?.isConnected) showOutline(editorOutlineTarget, 'editing');
+		else hideOutline();
 	}
 
 	// --- Pick modes ---
@@ -5170,13 +5219,14 @@ ${COMMON_CSS}
 		hidePickBanner();
 		const spec = PICK_MODES[kind];
 		const { host, root } = createShadowRoot({ transient: true });
-		host.style.cssText = `all:initial;position:fixed;top:calc(12px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:${Z.overlay};pointer-events:none`;
+		host.style.cssText = `all:initial;position:fixed;top:calc(12px + env(safe-area-inset-top));${CENTERED_CSS};z-index:${Z.overlay};pointer-events:none`;
 		hardenHost(host);
 		root.appendChild(shadowStyle());
 		const s = document.createElement('style');
 		s.textContent = `
 .rf-banner{background:${spec.color};color:#fff;padding:8px 16px;border-radius:999px;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;box-shadow:0 8px 24px rgba(23,32,45,0.22);display:flex;gap:10px;align-items:center}
 .rf-banner b{font-weight:600}
+@media (pointer: coarse){.rf-banner{min-height:44px}}
 .rf-banner span{opacity:0.85}
 `;
 		root.appendChild(s);
@@ -5199,7 +5249,7 @@ ${COMMON_CSS}
 		const strong = document.createElement('b');
 		strong.textContent = spec.banner;
 		const hint = document.createElement('span');
-		hint.textContent = isCoarsePointer() ? 'Tap an element to pick \u00b7 tap here to cancel' : 'Tab to an element, Enter picks \u00b7 Esc cancels';
+		hint.textContent = isCoarsePointer() ? 'Tap here to cancel' : 'Tab to an element, Enter picks \u00b7 Esc cancels';
 		b.appendChild(strong);
 		b.appendChild(hint);
 		root.appendChild(b);
@@ -5663,7 +5713,7 @@ ${COMMON_CSS}
 			if (target) showOutline(target, PICK_MODES[pickMode.kind].outline);
 			return;
 		}
-		if (!IS_CHORD(e)) return hideOutline();
+		if (!IS_CHORD(e)) return restoreEditorOutline();
 		const target = resolveChordTarget(e, null);
 		if (target) showOutline(target);
 	}
@@ -5827,6 +5877,7 @@ ${COMMON_CSS}
 			chordWasActive = false;
 			syncChromeClickThrough();
 			hideOutline();
+			restoreEditorOutline();
 			// Chord released: resolve whatever was selected during the hold. One target
 			// opens the normal popover, several open the merged group popover. Any
 			// unopened gesture resolves here, live or wall-clock-stale — the physical
@@ -5861,6 +5912,7 @@ ${COMMON_CSS}
 		clearChordGesture();
 		syncChromeClickThrough();
 		hideOutline();
+		restoreEditorOutline();
 	}
 	addEventListener('blur', releaseChordFromFocusLoss);
 	addEventListener('focusin', releaseChordFromFocusLoss, true);
@@ -5875,7 +5927,7 @@ ${COMMON_CSS}
 	let touchPreviewTimer = null;
 	let touchPreviewShown = false;
 	function clearTouchPreview() { if (touchPreviewTimer) { clearTimeout(touchPreviewTimer); touchPreviewTimer = null; } }
-	function clearTouchPreviewShown() { clearTouchPreview(); if (touchPreviewShown) { touchPreviewShown = false; hideOutline(); } }
+	function clearTouchPreviewShown() { clearTouchPreview(); if (touchPreviewShown) { touchPreviewShown = false; restoreEditorOutline(); } }
 	// A long-press that opened an editor must not also activate a link/button in
 	// the page when the browser synthesises the click after touchend.
 	let suppressClick = null;

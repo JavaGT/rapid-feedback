@@ -142,7 +142,7 @@ module.exports = async function run15() {
 		await page.keyboard.up('Alt');
 		check('outline tracks a modal child when hit-testing omits top layer',
 			Math.abs(outline.x - (box.rect.x - 2)) <= 2 && Math.abs(outline.y - (box.rect.y - 2)) <= 2
-				&& Math.abs(outline.w - (box.rect.w + 8)) <= 2 && Math.abs(outline.h - (box.rect.h + 8)) <= 2,
+				&& Math.abs(outline.w - (box.rect.w + 4)) <= 2 && Math.abs(outline.h - (box.rect.h + 4)) <= 2,
 			JSON.stringify({ target: box.rect, outline }));
 
 		// --- C: a backdrop rule that judges the press by geometry, not by path ---

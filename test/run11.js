@@ -68,8 +68,8 @@ module.exports = () => withPage(async (page) => {
 		r.check(label + ': outline tracks the target', hover.outline
 			&& near(hover.outline.top, hover.target.top - 2)
 			&& near(hover.outline.left, hover.target.left - 2)
-			&& near(hover.outline.width, hover.target.width + 8)
-			&& near(hover.outline.height, hover.target.height + 8), JSON.stringify(hover));
+			&& near(hover.outline.width, hover.target.width + 4)
+			&& near(hover.outline.height, hover.target.height + 4), JSON.stringify(hover));
 		r.check(label + ': popover sits below the target', clicked.popover
 			&& near(clicked.popover.top, clicked.target.bottom + 8)
 			&& near(clicked.popover.left, clicked.target.left), JSON.stringify(clicked));

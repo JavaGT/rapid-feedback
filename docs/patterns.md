@@ -101,7 +101,8 @@ and tests win — and the disagreement is a bug to file, not to work around.
   `60dvh` so below/above branches win instead of covering the target.
 - No textarea (or panel-close) autofocus on coarse pointers — the keyboard
   opens only when the user taps a field, so target verification happens
-  first. Focus parking on close is unchanged.
+  first. Focus parking on close is unchanged. The primary outline stays on
+  for the whole edit so that verification does not depend on hover.
 - Long-press semantics are pinned (550ms / 12px / second-finger cancel,
   synthetic-click suppression) and stand down during pick/chord. Mid-hold
   at 250ms the would-be target previews (`showOutline`, Android vibrate);
@@ -119,7 +120,41 @@ and tests win — and the disagreement is a bug to file, not to work around.
   (the 60dvh cap was chosen over forking placement), Android Back-button
   dismissal (history-sentinel interacts with the route guard), and
   bottom-sheet/aim-mode promotion over long-press as the primary gesture.
-- Pinned by: `test/run38.js`, `test/run34.js`, `test/run14.js`.
+- Pinned by: `test/run38.js`, `test/run34.js`, `test/run14.js`, `test/run44.js`.
+
+## Target outline
+
+- The same `.rf-outline` ring is the hover/pick/long-press preview and the
+  editor's primary-target marker. While the popover is open, `syncSelection`
+  keeps `editorOutlineTarget` on the zoom target and `showEditorOutline`
+  draws it, using the steady `editing` variant (previews pulse; a marker that
+  stays up while someone types does not). Non-primary members keep numbered
+  markers.
+- Geometry: the 2px ring sits just outside all four edges. A side whose
+  target edge is inside the viewport never leaves it, so full-width targets
+  keep a visible ring; an edge scrolled past stays off screen.
+- Layering: the overlay is created before the popover so the editor paints
+  above its own ring and markers, including after a forced top-layer raise
+  (unless the editor holds focus, since re-showing it would blur).
+- Hover, pick, member-row preview, and long-press may temporarily retarget
+  the ring. Chord release, mouseleave/focusout, cancelled long-press, and
+  mousemove without the chord call `restoreEditorOutline`, which redraws
+  the primary when the editor is open and otherwise hides the ring.
+- `hidePopover` and the lost-target state clear the editor ring. Closing
+  the editor therefore removes the outline.
+- Pinned by: `test/run44.js` (persist across editor open / mouse leave /
+  keyboard / long-press / aim confirm, flush edges, editor above ring),
+  `test/run16.js`–`test/run18.js`
+  (top-layer and pinch alignment of the same ring).
+
+## Toasts and pick banner
+
+- Both use `CENTERED_CSS`: centred at `left:50%` with `width:max-content`
+  capped at the viewport minus 24px; without it shrink-to-fit only gets half
+  the viewport.
+- Live toasts stack by measured height plus 8px, so a wrapped message is
+  never overlapped.
+- Pinned by: `test/run44.js`, `test/run14.js`.
 
 ## Escape ladder
 

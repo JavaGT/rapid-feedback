@@ -66,8 +66,8 @@ module.exports = async function run17() {
 		check('outline still tracks the menu item rect',
 			result.outline && Math.abs(result.outline.x - (result.target.x - 2)) <= 2
 				&& Math.abs(result.outline.y - (result.target.y - 2)) <= 2
-				&& Math.abs(result.outline.w - (result.target.w + 8)) <= 2
-				&& Math.abs(result.outline.h - (result.target.h + 8)) <= 2,
+				&& Math.abs(result.outline.w - (result.target.w + 4)) <= 2
+				&& Math.abs(result.outline.h - (result.target.h + 4)) <= 2,
 			JSON.stringify(result));
 
 		return finish();
